@@ -4,7 +4,7 @@
 
 # Nagram 定时播放
 
-**给 NagramX 和 NiagramX 加上听视频、后台播放和定时关闭。**
+**给 NagramX 加上听视频、后台播放和定时关闭。**
 
 [![LSPosed](https://img.shields.io/badge/Powered_by-LSPosed-E87DA6?style=flat-square&logo=android&logoColor=white)](#兼容范围)
 [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](#兼容范围)
@@ -21,10 +21,10 @@
 ## 安装
 
 1. 从 [LSPosed 模块仓库](https://github.com/Xposed-Modules-Repo/com.shitianyaa.nagramx.videotimer/releases/latest) 下载 APK 并安装。
-2. 在 LSPosed 中启用「Nagram 定时播放」，勾选正在使用的 NagramX 或 NiagramX。
+2. 在 LSPosed 中启用「Nagram 定时播放」，勾选正在使用的 NagramX。
 3. 强制停止宿主应用，再重新打开。
 
-安装后请到 LSPosed 管理模块。模块没有桌面入口，播放和定时都在 NagramX 或 NiagramX 里操作。
+安装后请到 LSPosed 管理模块。模块没有桌面入口，播放和定时都在 NagramX 里操作。
 
 以下入口按 **1.3.1** 编写。用模块仓库正式包安装的用户，从 1.1.1 起可直接覆盖升级。1.0.0 至 1.1.0 的旧包需要先卸载。
 
@@ -53,14 +53,14 @@
 
 定时适用于音乐和音频文件。切到语音、视频或另一个播放账号时，定时会取消。关掉播放器或重启宿主应用也会清除定时。
 
-只想听完这一首时，可以用宿主的「播放一次」。在 Niagram 13.2.2，它位于播放器左下角的循环／随机播放菜单。
+只想听完这一首时，可以用宿主的「播放一次」，位于播放器左下角的循环／随机播放菜单。
 
 <div align="center">
 <img src="assets/screenshots/audio-timer-menu.png" width="180" alt="音乐播放器右下角更多菜单的第一项为定时关闭">
 <img src="assets/screenshots/audio-timer-panel.png" width="265" alt="音乐定时面板的预设、自定义时长、应用和取消按钮">
 </div>
 
-以上是 **Niagram 13.2.2** 的真机截图，截取了按钮和面板所在区域。
+以上是真机截图，截取了按钮和面板所在区域。
 
 ## 兼容范围
 
@@ -69,9 +69,6 @@
 | 宿主 | 版本 | 真机验证 |
 | --- | --- | --- |
 | NagramX（`nu.gpu.nagram`） | `12.9.2-4335a2e`（1260） | 视频切换、跨视频定时、顶部播放栏、系统媒体控制和返回画面 |
-| NiagramX（`top.nkbe.niagram`） | `13.2.2`（1322，`127b70d`） | 听视频、共享视频列表、系统媒体切换，以及音乐定时入口、暂停恢复、锁屏到期和切歌后继续计时 |
-
-**Niagram 兼容提示**：模块依赖 Niagram 的内部播放器接口。不同构建即使版本号一样，也可能影响听视频、定时和系统切换。建议优先使用表中的实测构建。
 
 听视频时，系统媒体卡片只显示队列里有视频可切的方向。卡片上找不到切换按钮时，也可以从「听视频」页切换。
 

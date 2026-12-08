@@ -16,7 +16,6 @@ final class MediaControllerAgent {
     public static final int EXO_STATE_READY = 3;
     public static final int EXO_STATE_ENDED = 4;
     public static final long TIME_UNSET = Long.MIN_VALUE + 1;
-    private static final ThreadLocal<Object> TRANSFERRING_VIEWER_PLAYER = new ThreadLocal<>();
 
     public interface PlayerTransfer {
         boolean transfer(Object videoPlayer, Object message);
@@ -110,32 +109,16 @@ final class MediaControllerAgent {
         if (c == null) return;
         Object message = playingMessage();
         if (message == null) return;
-        if (host.niagram1322) bridge.invoke(c, media.pauseMessage, message, true);
-        else bridge.invoke(c, media.pauseMessage, message);
+        bridge.invoke(c, media.pauseMessage, message);
     }
 
     boolean play(Object message) {
         Object controller = controller();
-        return Boolean.TRUE.equals(host.niagram1322 ? bridge.invoke(controller, media.playMessage, message)
-                : bridge.invoke(controller, media.playMessage, message, false));
+        return Boolean.TRUE.equals(bridge.invoke(controller, media.playMessage, message, false));
     }
 
     void seek(Object message, float fraction) {
-        if (host.niagram1322) bridge.invoke(controller(), media.seekToProgress, fraction, message);
-        else bridge.invoke(controller(), media.seekToProgress, message, fraction);
-    }
-
-    boolean isTransferringViewerPlayer(Object player) {
-        return player != null && TRANSFERRING_VIEWER_PLAYER.get() == player;
-    }
-
-    void invokeViewerTransfer(Object viewer, Object player) {
-        if (host.niagram1322) TRANSFERRING_VIEWER_PLAYER.set(player);
-        try {
-            bridge.invoke(viewer, host.photo.injectToMediaController);
-        } finally {
-            if (host.niagram1322) TRANSFERRING_VIEWER_PLAYER.remove();
-        }
+        bridge.invoke(controller(), media.seekToProgress, message, fraction);
     }
 
     boolean startBackgroundPlayback(
@@ -326,11 +309,10 @@ final class MediaControllerAgent {
         if (controller == null) return;
         Object overlay = bridge.getField(controller, media.pipRoundVideoViewField);
         if (overlay != null) {
-            bridge.invokeNamed(overlay, host.niagram1322 ? "k" : "close", false);
+            bridge.invokeNamed(overlay, "close", false);
         }
         bridge.setField(controller, media.pipRoundVideoViewField, null);
-        if (host.niagram1322) bridge.setField(controller, media.pipSwitchingStateField, (byte) 0);
-        else bridge.setField(controller, media.pipSwitchingStateField, 0);
+        bridge.setField(controller, media.pipSwitchingStateField, 0);
     }
 
     void startMusicPlayerService() {
@@ -364,12 +346,12 @@ final class MediaControllerAgent {
         int id = ((Number) idVal).intValue();
 
         Class<?> nc = bridge.loadClass("org.telegram.messenger.NotificationCenter");
-        Object instance = bridge.invokeStatic(nc, host.niagram1322 ? "g" : "getInstance", account);
+        Object instance = bridge.invokeStatic(nc, "getInstance", account);
         if (instance == null) return;
-        Object eventVal = bridge.getStaticField(nc, host.niagram1322 ? "g2" : "messagePlayingPlayStateChanged");
+        Object eventVal = bridge.getStaticField(nc, "messagePlayingPlayStateChanged");
         if (!(eventVal instanceof Number)) return;
         int event = ((Number) eventVal).intValue();
 
-        bridge.invokeNamed(instance, host.niagram1322 ? "l" : "postNotificationName", event, new Object[]{id});
+        bridge.invokeNamed(instance, "postNotificationName", event, new Object[]{id});
     }
 }

@@ -29,13 +29,13 @@ final class HookRegressionTest {
         HostBridge bridge = new HostBridge(getClass().getClassLoader(), (m, t) -> {});
         Constructor<?> ctor = HostProfile.class.getDeclaredConstructors()[0];
         ctor.setAccessible(true);
-        host = (HostProfile) ctor.newInstance(bridge, 1260, false, "12.9.2-4335a2e",
+        host = (HostProfile) ctor.newInstance(bridge, 1260, "12.9.2-4335a2e",
                 PhotoViewer.class, MediaController.class, MessageObject.class, VideoPlayer.class,
-                null, null, FileLoader.class, new PhotoViewerMembers(bridge, PhotoViewer.class, null),
+                null, null, FileLoader.class, new PhotoViewerMembers(bridge, PhotoViewer.class),
                 new MediaControllerMembers(bridge, MediaController.class),
-                new VideoPlayerMembers(bridge, VideoPlayer.class, null),
+                new VideoPlayerMembers(bridge, VideoPlayer.class),
                 new MessageObjectMembers(bridge, MessageObject.class),
-                new MusicServiceMembers(bridge, null), new PlayerUiMembers(bridge, ContextView.class, null, null));
+                new MusicServiceMembers(bridge, null), new PlayerUiMembers(bridge, ContextView.class, null));
         Field chatClassField = PlayerUiMembers.class.getDeclaredField("chatActivityClass");
         chatClassField.setAccessible(true);
         chatClassField.set(host.playerUi, ChatActivity.class);
@@ -220,7 +220,7 @@ final class HookRegressionTest {
         long next = PlaybackState.ACTION_SKIP_TO_NEXT;
         TestMain.check("系统媒体状态补齐两个切换方向并保留播放操作",
                 actions.queueActions(play) == (play | previous | next));
-        TestMain.check("补齐操作只适用于 Niagram 两个播放会话",
+        TestMain.check("补齐操作只适用于两个播放会话",
                 ListenVideoMediaActions.isPlaybackSession("TelegramMediaSession")
                         && ListenVideoMediaActions.isPlaybackSession("telegramAudioPlayer")
                         && !ListenVideoMediaActions.isPlaybackSession("unrelated"));
@@ -247,10 +247,6 @@ final class HookRegressionTest {
         session.end();
         call(service, "onSkipToPrevious", new Class<?>[]{});
         TestMain.check("听视频会话外系统事件透传", service.previous == 1);
-        NiagramDexClasses.Spec spec = NiagramDexClasses.Spec.forMethods("callback", "java.lang.Object",
-                "onSkipToNext", "onSkipToPrevious");
-        TestMain.check("系统回调结构校验接受无参 void 切换方法", spec.accepts(PlatformMediaCallback.class));
-        TestMain.check("系统回调结构校验拒绝错误返回类型", !spec.accepts(InvalidPlatformMediaCallback.class));
         Method leave = NagramXHooks.class.getDeclaredMethod("leaveGuard", ThreadLocal.class);
         leave.setAccessible(true);
         for (String name : new String[]{"changingTrack", "suppressCleanup"}) {
@@ -333,10 +329,6 @@ final class HookRegressionTest {
             Map<?, ?> trackedBars = (Map<?, ?>) viewsField.get(barAgent);
             TestMain.check("后台刷新登记播放器栏", trackedBars.containsKey(playerBar));
             TestMain.check("后台刷新不把实时位置栏变为第二播放器", !trackedBars.containsKey(locationBar));
-            PlayerUiMembers niagramBar = new PlayerUiMembers(bars.host.bridge, ContextView.class, null, null, true);
-            bars.host.bridge.invoke(playerBar.subtitleTextView, niagramBar.miniPlayerSetText, "1:07:00", false);
-            TestMain.check("Niagram 迷你栏使用混淆后的宿主文案方法", "1:07:00".contentEquals(playerBar.subtitleTextView.text)
-                    && "f".equals(niagramBar.miniPlayerSetText.getName()));
             bars.host.bridge.invoke(playerBar.subtitleTextView, bars.host.playerUi.miniPlayerSetText, "名字", false);
             TestMain.check("原版迷你栏仍解析原始文案方法", "名字".contentEquals(playerBar.subtitleTextView.text));
             MessageObject captionedVideo = new MessageObject(9);
@@ -726,10 +718,6 @@ class PlatformMediaCallback {
     int next, previous;
     void onSkipToNext() { next++; }
     void onSkipToPrevious() { previous++; }
-}
-class InvalidPlatformMediaCallback {
-    boolean onSkipToNext() { return true; }
-    void onSkipToPrevious() {}
 }
 class SharedMediaCallback {
     int next, previous;

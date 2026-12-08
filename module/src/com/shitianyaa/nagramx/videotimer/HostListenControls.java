@@ -46,11 +46,9 @@ final class HostListenControls {
         int raw = resource("player_prev", "raw");
         if (!(instance instanceof ImageView) || raw == 0) return hidden();
         ImageView view = (ImageView) instance;
-        if (host.niagram1322) bridge.invokeNamed(view, "i", raw, 20, 20, (Object) null);
-        else bridge.invokeNamed(view, "setAnimation", raw, 20, 20);
+        bridge.invokeNamed(view, "setAnimation", raw, 20, 20);
         for (String layer : SKIP_LAYERS) {
-            if (host.niagram1322) bridge.invokeNamed(view, "k", tint, layer);
-            else bridge.invokeNamed(view, "setLayerColor", layer, tint);
+            bridge.invokeNamed(view, "setLayerColor", layer, tint);
         }
         view.setColorFilter(tint, PorterDuff.Mode.SRC_IN);
         view.setScaleType(ImageView.ScaleType.CENTER);
@@ -59,7 +57,7 @@ final class HostListenControls {
         view.setContentDescription(strings.get(context, next ? "ListenVideoNext" : "ListenVideoPrevious"));
         view.setOnClickListener(button -> {
             HostTheme.tickHaptic(button);
-            bridge.invokeNamed(view, host.niagram1322 ? "f" : "playAnimation");
+            bridge.invokeNamed(view, "playAnimation");
             action.run();
         });
         return view;
@@ -96,7 +94,7 @@ final class HostListenControls {
         if (menu.getVisibility() == View.GONE) return menu;
         speedIcon = bridge.newInstance("org.telegram.ui.Components.SpeedIconDrawable", true);
         if (speedIcon instanceof Drawable) {
-            bridge.invokeNamed(speedIcon, host.niagram1322 ? "b" : "setColor", tint);
+            bridge.invokeNamed(speedIcon, "setColor", tint);
             bridge.invokeNamed(menu, "setIcon", speedIcon);
         } else {
             bridge.invokeNamed(menu, "setIcon", resource("msg_speed", "drawable"));
@@ -137,8 +135,8 @@ final class HostListenControls {
     void updateSpeed(float speed, boolean animated) {
         if (speedIcon != null) {
             boolean customSpeed = Math.abs(speed - 1f) >= 0.05f;
-            bridge.invokeNamed(speedIcon, host.niagram1322 ? "b" : "setColor", customSpeed ? accent : tint);
-            bridge.invokeNamed(speedIcon, host.niagram1322 ? "c" : "setValue", speed, animated);
+            bridge.invokeNamed(speedIcon, "setColor", customSpeed ? accent : tint);
+            bridge.invokeNamed(speedIcon, "setValue", speed, animated);
         }
         if (speedOptions == null) return;
         for (int i = 0; i < speedOptions.length; i++) {
@@ -160,10 +158,9 @@ final class HostListenControls {
             if ("hashCode".equals(name)) return System.identityHashCode(proxy);
             if ("toString".equals(name)) return "Listen video seek delegate";
             if ("getContentDescription".equals(name)) return strings.get(context, "AccDescrPlayerSeekBar");
-            if ("onSeekBarDrag".equals(name) || (host.niagram1322 && "e".equals(name))) {
-                page.onSeekDrag((Boolean) args[host.niagram1322 ? 1 : 0],
-                        ((Number) args[host.niagram1322 ? 0 : 1]).floatValue());
-            } else if ("onSeekBarPressed".equals(name) || (host.niagram1322 && "j".equals(name))) {
+            if ("onSeekBarDrag".equals(name)) {
+                page.onSeekDrag((Boolean) args[0], ((Number) args[1]).floatValue());
+            } else if ("onSeekBarPressed".equals(name)) {
                 page.onSeekPressed((Boolean) args[0]);
             }
             if (method.getReturnType() == boolean.class) return false;
@@ -179,7 +176,7 @@ final class HostListenControls {
     }
 
     void updateProgress(View view, float position, boolean animated) {
-        bridge.invokeNamed(view, host.niagram1322 ? "j" : "setProgress", position, animated);
+        bridge.invokeNamed(view, "setProgress", position, animated);
     }
 
     private View menu(String label) {

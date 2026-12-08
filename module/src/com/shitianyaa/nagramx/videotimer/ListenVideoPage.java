@@ -61,7 +61,6 @@ final class ListenVideoPage {
     private final ImageView play;
     private final HostBridge bridge;
     private final Drawable playIcon;
-    private final String setPause;
     private final View previous;
     private final View next;
     private final Runnable update = this::refresh;
@@ -84,10 +83,9 @@ final class ListenVideoPage {
         this.theme = theme;
         this.strings = strings;
         bridge = host.bridge;
-        setPause = host.niagram1322 ? "d" : "setPause";
         Object drawable = bridge.newInstance("org.telegram.ui.Components.PlayPauseDrawable", 28);
         playIcon = drawable instanceof Drawable
-                && bridge.findMethod(drawable.getClass(), setPause, 2, m ->
+                && bridge.findMethod(drawable.getClass(), "setPause", 2, m ->
                         m.getParameterTypes()[0] == boolean.class && m.getParameterTypes()[1] == boolean.class) != null
                 ? (Drawable) drawable : null;
         playlist = new VideoPlaylistSheet(host, theme, strings, logger);
@@ -406,7 +404,7 @@ final class ListenVideoPage {
         boolean paused = player.paused();
         if (displayedPaused == null || displayedPaused != paused) {
             boolean animateState = displayedPaused != null;
-            if (playIcon != null) bridge.invokeNamed(playIcon, setPause, !paused, animateState);
+            if (playIcon != null) bridge.invokeNamed(playIcon, "setPause", !paused, animateState);
             animateCoverScale(paused, animateState);
             displayedPaused = paused;
             play.setContentDescription(strings.get(activity, paused ? "ListenVideoPlay" : "ListenVideoPause"));

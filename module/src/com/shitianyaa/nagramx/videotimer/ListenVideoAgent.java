@@ -54,14 +54,14 @@ final class ListenVideoAgent {
         this.photo = photo;
         this.playerUi = playerUi;
         this.logger = logger;
-        sharedMedia = new SharedVideoMedia(bridge, host.niagram1322);
+        sharedMedia = new SharedVideoMedia(bridge);
         Class<?> controller = host.mediaControllerClass;
         nativeActive = bridge.findMethod(controller, "isVideoBackgroundPlayback", 0);
-        getSpeed = bridge.findMethod(controller, host.niagram1322 ? "x" : "getPlaybackSpeed", 1,
+        getSpeed = bridge.findMethod(controller, "getPlaybackSpeed", 1,
                 m -> m.getParameterTypes()[0] == boolean.class && m.getReturnType() == float.class);
-        setSpeed = bridge.findMethod(controller, host.niagram1322 ? "o0" : "setPlaybackSpeed", 2, m ->
-                m.getParameterTypes()[host.niagram1322 ? 0 : 1] == float.class &&
-                        m.getParameterTypes()[host.niagram1322 ? 1 : 0] == boolean.class);
+        setSpeed = bridge.findMethod(controller, "setPlaybackSpeed", 2, m ->
+                m.getParameterTypes()[1] == float.class &&
+                        m.getParameterTypes()[0] == boolean.class);
     }
 
     View addMenuItem(Object viewer, Activity activity, Object menu, Method addSubItem) {
@@ -358,8 +358,7 @@ final class ListenVideoAgent {
 
     void setSpeed(float speed) {
         if (current() == null) return;
-        if (host.niagram1322) bridge.invoke(media.controller(), setSpeed, speed, false);
-        else bridge.invoke(media.controller(), setSpeed, false, speed);
+        bridge.invoke(media.controller(), setSpeed, false, speed);
     }
 
     String timerStatus(Context context) {

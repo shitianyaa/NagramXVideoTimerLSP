@@ -107,10 +107,6 @@ final class NagramXHooks {
 
         hookMenuInjection();
         hookPhotoViewerClose();
-        if (host.niagram1322 && host.player.isPlaying != null) {
-            intercept(host.player.isPlaying, chain ->
-                    media.isTransferringViewerPlayer(chain.getThisObject()) ? true : chain.proceed());
-        }
         hookPhotoViewerState();
         hookServiceEligibility();
         hookRoundVideoOverlay();
@@ -123,7 +119,6 @@ final class NagramXHooks {
         hookIdentityQueries();
         hookNotificationDressing();
         hookTelegramMediaSession();
-        hookPlatformMediaSession();
         hookMusicMetadata();
 
         hookMiniPlayer();
@@ -268,7 +263,7 @@ final class NagramXHooks {
         }
         // checkProgress finishes asynchronously and may overwrite the paused icon
         // after updatePlayerState. Reconcile at drawing, using the real player state.
-        Method drawProgress = host.bridge.findMethod(host.photoViewerClass, host.niagram1322 ? "K6" : "drawProgress", 5);
+        Method drawProgress = host.bridge.findMethod(host.photoViewerClass, "drawProgress", 5);
         if (drawProgress != null) {
             intercept(drawProgress, chain -> {
                 if (session.isActive() && host.isVideoMessage(host.messageOf(chain.getThisObject()))) {
@@ -323,7 +318,7 @@ final class NagramXHooks {
             });
         }
 
-        Method show = host.bridge.findMethod(host.pipRoundVideoViewClass, host.niagram1322 ? "q" : "show", 2,
+        Method show = host.bridge.findMethod(host.pipRoundVideoViewClass, "show", 2,
                 m -> m.getParameterTypes()[1] == Runnable.class && m.getReturnType() == void.class);
         if (show != null) {
             Xp.hook(show, ExceptionMode.PASSTHROUGH, chain -> {
@@ -339,14 +334,6 @@ final class NagramXHooks {
     private void hookPlaylistPreservation() {
         for (Method skip : new Method[]{host.media.playNextMessage, host.media.playPreviousMessage}) {
             if (skip == null) continue;
-            if (host.niagram1322) {
-                intercept(skip, chain -> {
-                    if (listen.current() == null) return chain.proceed();
-                    listen.skip(skip == host.media.playNextMessage);
-                    return null;
-                });
-                continue;
-            }
             intercept(skip, chain -> {
                 if (!session.isBackgroundActive() || !host.isVideoMessage(media.playingMessage())) return chain.proceed();
                 Object list = host.bridge.getField(chain.getThisObject(), host.media.playlistField);
@@ -360,7 +347,7 @@ final class NagramXHooks {
         }
         Method method = host.media.playMessage;
         Field playlistField = host.media.playlistField;
-        if (method == null || (playlistField == null && !host.niagram1322)) return;
+        if (method == null || playlistField == null) return;
 
         intercept(method, chain -> {
             if (!session.isActive()) {
@@ -370,10 +357,6 @@ final class NagramXHooks {
             Object[] args = chain.getArgs().toArray();
             Object target = (args.length > 0) ? args[0] : null;
             if (!host.isVideoMessage(target)) {
-                session.markBackgroundActive(false);
-                return chain.proceed();
-            }
-            if (host.niagram1322 && !listen.owns(target)) {
                 session.markBackgroundActive(false);
                 return chain.proceed();
             }
@@ -390,7 +373,7 @@ final class NagramXHooks {
             changingTrack.set(guardDepth(changingTrack) + 1);
             Object result;
             try {
-                result = host.niagram1322 ? chain.proceed() : MessageIdentityMask.around(
+                result = MessageIdentityMask.around(
                         MessageIdentityMask.Spec.asMusic(target),
                         (MessageIdentityMask.Action<Object>) chain::proceed
                 );
@@ -398,7 +381,6 @@ final class NagramXHooks {
                 leaveGuard(changingTrack);
             }
             if (Boolean.TRUE.equals(result)) {
-                if (host.niagram1322 && listen.owns(target)) playerUi.notifyPlaybackStarted();
                 if (snapshot != null && !snapshot.isEmpty()) {
                     media.applyPlaylist(chain.getThisObject(), snapshot, target);
                 }
@@ -471,8 +453,7 @@ final class NagramXHooks {
             boolean transferToPhotoViewer = (args.length > 3 && Boolean.TRUE.equals(args[3]));
             boolean switching = guardDepth(changingTrack) > 0;
             if (session.isBackgroundActive() && !transferToPhotoViewer &&
-                    ((guardDepth(suppressCleanup) > 0 && (!switching || stopService))
-                    || (host.niagram1322 && switching && stopService && isChatTextureCleanup()))) {
+                    guardDepth(suppressCleanup) > 0 && (!switching || stopService)) {
                 Xp.log("跳过 ChatActivity 对后台视频的清理");
                 return null;
             }
@@ -490,17 +471,6 @@ final class NagramXHooks {
         });
     }
 
-    private boolean isChatTextureCleanup() {
-        // ART can inline the chat method and bypass its hook during a playback notification.
-        Method update = host.playerUi.updateTextureViewPosition;
-        if (update == null) return false;
-        String owner = update.getDeclaringClass().getName();
-        for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
-            if (owner.equals(frame.getClassName()) && update.getName().equals(frame.getMethodName())) return true;
-        }
-        return false;
-    }
-
     private void hookStrayViewerCallbacks() {
         Method[] callbacks = new Method[]{host.photo.playOrStopAnimatedStickers, host.photo.seekAnimatedStickersTo};
         for (Method method : callbacks) {
@@ -511,14 +481,6 @@ final class NagramXHooks {
                 }
                 return chain.proceed();
             });
-        }
-    }
-
-    private void hookPlatformMediaSession() {
-        if (host.niagram1322) {
-            Class<?> callback = host.bridge.loadClass(NiagramDexClasses.PLATFORM_MEDIA_CALLBACK);
-            hookPlatformMediaSession(callback);
-            if (callback != null) new ListenVideoMediaActions(listen).install();
         }
     }
 
@@ -610,11 +572,6 @@ final class NagramXHooks {
                 Boolean spoofed = MessageIdentityMask.resolve(chain.getThisObject(), MessageIdentityMask.Kind.VIDEO);
                 return spoofed != null ? spoofed : chain.proceed();
             });
-        } else if (host.niagram1322 && host.message.isVideoMessageStatic != null) {
-            intercept(host.message.isVideoMessageStatic, chain -> {
-                Boolean spoofed = MessageIdentityMask.resolve(chain.getArg(0), MessageIdentityMask.Kind.VIDEO);
-                return spoofed != null ? spoofed : chain.proceed();
-            });
         } else {
             Xp.log("找不到 MessageObject.isVideo，迷你播放器与滚动保护不可用");
         }
@@ -672,7 +629,7 @@ final class NagramXHooks {
                 });
             }
         }
-        if (host.musicService.sessionCallbackClass == null && !host.niagram1322) {
+        if (host.musicService.sessionCallbackClass == null) {
             Xp.log("未找到 MediaSession 回调匿名类，锁屏上一首/下一首对视频可能无效");
         }
 
@@ -846,10 +803,6 @@ final class NagramXHooks {
             intercept(callback, chain -> playerUi.withVideoSpeed(chain.getThisObject(), chain::proceed));
         }
 
-        if (ui.contextViewClick != null) {
-            intercept(ui.contextViewClick, chain ->
-                    listen.openFromMiniPlayer(chain.getThisObject()) ? null : chain.proceed());
-        }
         for (Method method : ui.contextViewClickLambdas) {
             intercept(method, chain -> {
                 if (!chain.getArgs().isEmpty() && chain.getArg(0) == chain.getThisObject() &&

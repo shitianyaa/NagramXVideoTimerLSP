@@ -154,11 +154,6 @@ final class HostBridge {
         return null;
     }
 
-    /** 混淆名表未覆盖该版本时退回源码原名。 */
-    static String pickName(String obfuscated, String original) {
-        return obfuscated != null ? obfuscated : original;
-    }
-
     static String descriptorOf(Method method) {        if (method == null) return "<null>";
         StringBuilder sb = new StringBuilder("(");
         for (Class<?> p : method.getParameterTypes()) {

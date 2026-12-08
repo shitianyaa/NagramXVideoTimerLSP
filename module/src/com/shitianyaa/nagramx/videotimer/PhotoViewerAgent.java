@@ -200,7 +200,7 @@ final class PhotoViewerAgent {
             MessageIdentityMask.around(MessageIdentityMask.Spec.asMusicHidingVideo(message),
                     () -> bridge.invoke(controller, inject, player, message));
         } else if (photo.injectToMediaController != null) {
-            media.invokeViewerTransfer(photoViewer, player);
+            bridge.invoke(photoViewer, photo.injectToMediaController);
         }
         if (bridge.getField(controller, host.media.videoPlayerField) != player) return false;
 
@@ -252,7 +252,7 @@ final class PhotoViewerAgent {
         Object controller = media.controller();
         if (controller == null) return;
         Object currentMediaVideo = host.bridge.getField(controller, host.media.videoPlayerField);
-        if (currentMediaVideo == player && (!host.niagram1322 || media.playingMessage() != null)) {
+        if (currentMediaVideo == player) {
             // A retained surface-handshake reference is not necessarily a media session.
             if (media.playingMessage() == null) {
                 MessageIdentityMask.around(MessageIdentityMask.Spec.asMusicHidingVideo(message),
@@ -340,17 +340,8 @@ final class PhotoViewerAgent {
                     isPlaying = Boolean.TRUE.equals(isP);
                 }
                 int targetState = isPlaying ? PROGRESS_PAUSE : PROGRESS_PLAY;
-                if (host.niagram1322) {
-                    if (isPlaying) return;
-                    Object state = bridge.getField(progressViews[0], "backgroundState");
-                    if (!Integer.valueOf(targetState).equals(state)) {
-                        bridge.invokeNamed(progressViews[0], "l", targetState, false, false);
-                    }
-                    bridge.invokeNamed(progressViews[0], "m", 1.0f, 1, false);
-                } else {
-                    bridge.invokeNamed(progressViews[0], "setBackgroundState", targetState, false, true);
-                    bridge.invokeNamed(progressViews[0], "setIndexedAlpha", 1, 1.0f, false);
-                }
+                bridge.invokeNamed(progressViews[0], "setBackgroundState", targetState, false, true);
+                bridge.invokeNamed(progressViews[0], "setIndexedAlpha", 1, 1.0f, false);
             }
         } catch (Throwable t) {
             logger.log("更新视频播放按钮失败", t);

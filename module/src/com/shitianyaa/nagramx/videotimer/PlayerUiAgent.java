@@ -74,8 +74,7 @@ final class PlayerUiAgent {
 
     private <T> T asMusicHidingVideo(MessageIdentityMask.Action<T> body) {
         Object current = backgroundVideo();
-        Object owner = host.niagram1322 ? bridge.getField(current, host.message.messageOwnerField) : null;
-        return MessageIdentityMask.around(MessageIdentityMask.Spec.asMusicHidingVideo(current, owner), body);
+        return MessageIdentityMask.around(MessageIdentityMask.Spec.asMusicHidingVideo(current, null), body);
     }
 
     @SuppressWarnings("unchecked")
@@ -149,8 +148,7 @@ final class PlayerUiAgent {
 
     <T> T wrapChatScroll(MessageIdentityMask.Action<T> body) {
         Object current = backgroundVideo();
-        Object owner = host.niagram1322 ? bridge.getField(current, host.message.messageOwnerField) : null;
-        return MessageIdentityMask.around(MessageIdentityMask.Spec.hidingVideo(current, owner), body);
+        return MessageIdentityMask.around(MessageIdentityMask.Spec.hidingVideo(current, null), body);
     }
 
     void rememberContextView(Object view) {
@@ -239,9 +237,6 @@ final class PlayerUiAgent {
             }
             return;
         }
-        if (twoLine && host.niagram1322 && bridge.getField(view, ui.contextViewMessageField) != message) {
-            return;
-        }
 
         Object subObj = bridge.getField(view, ui.subtitleTextViewField);
         if (!(subObj instanceof View)) return;
@@ -260,11 +255,7 @@ final class PlayerUiAgent {
                     if (title != null) {
                         frame(context, title, 20, 37, 0, rightMargin);
                     }
-                    int subtitleRightMargin = rightMargin + (host.niagram1322 ? 44 : 0);
-                    frame(context, subtitle, 18, 37, 18, subtitleRightMargin);
-                }
-                if (host.niagram1322 && title != null && (layoutChanged || modeOrTrackChanged)) {
-                    updateVideoTitle(context, title, message, wasTwoLine);
+                    frame(context, subtitle, 18, 37, 18, rightMargin);
                 }
                 subtitle.animate().cancel();
                 bridge.invoke(subtitle, ui.miniPlayerSetText, text, wasTwoLine && modeOrTrackChanged);
@@ -299,17 +290,6 @@ final class PlayerUiAgent {
             contextViews.replace(view, twoLine);
         } catch (RuntimeException e) {
             logger.log("刷新迷你播放器标题和倒计时失败", e);
-        }
-    }
-
-    private void updateVideoTitle(Context context, View title, Object message, boolean animated) {
-        String text = NotificationDresser.captionFirstLine(host, message);
-        if (text == null) {
-            text = strings.get(context, "AttachVideo") + " · " + host.messageIdOf(message);
-        }
-        Object label = bridge.invokeNamed(title, "getTextView");
-        if (!(label instanceof TextView) || !TextUtils.equals(text, ((TextView) label).getText())) {
-            bridge.invoke(title, ui.miniPlayerSetText, text, animated);
         }
     }
 
@@ -380,8 +360,7 @@ final class PlayerUiAgent {
         Object photoViewer = bridge.invoke(null, host.photo.getInstance);
         if (photoViewer == null) return false;
         if (onOpened != null && host.isPhotoVisible(photoViewer)) return false;
-        Object provider = bridge.newInstance(host.niagram1322
-                ? "org.telegram.ui.PhotoViewer$g" : "org.telegram.ui.PhotoViewer$EmptyPhotoViewerProvider");
+        Object provider = bridge.newInstance("org.telegram.ui.PhotoViewer$EmptyPhotoViewerProvider");
         if (provider == null || host.photo.openPhoto == null || host.photo.setParentActivity == null ||
                 host.media.cleanupPlayer4 == null || host.media.playMessage == null) {
             logger.log("全屏转交所需的宿主接口不完整", null);
@@ -426,7 +405,6 @@ final class PlayerUiAgent {
                     return;
                 }
                 long position = playback.positionMs();
-                if (host.niagram1322) session.markBackgroundActive(false);
                 bridge.invoke(controller, host.media.cleanupPlayer4, true, true, false, true);
                 if (openPhoto(photoViewer, finalTarget, provider) && (host.playerOf(photoViewer) == player ||
                         bridge.getField(photoViewer, "injectingVideoPlayer") == player)) {
@@ -444,12 +422,6 @@ final class PlayerUiAgent {
                     }
                     MediaControllerAgent recovery = playback;
                     recovery.startBackgroundPlayback(player, finalTarget, playlist, position, (p, m) -> {
-                        if (host.niagram1322) {
-                            bridge.setField(photoViewer, host.photo.videoPlayerField, p);
-                            bridge.setField(photoViewer, host.photo.currentMessageField, m);
-                            recovery.invokeViewerTransfer(photoViewer, p);
-                            return bridge.getField(controller, host.media.videoPlayerField) == p;
-                        }
                         bridge.invoke(controller, host.media.injectVideoPlayer, p, m);
                         return bridge.getField(controller, host.media.videoPlayerField) == p;
                     });
@@ -476,7 +448,6 @@ final class PlayerUiAgent {
         }
         bridge.setField(viewer, host.photo.manuallyPausedField, paused);
         if (paused) bridge.invoke(player, host.player.pause);
-        else if (host.niagram1322) bridge.invoke(player, host.player.play);
         Method updateState = host.photo.updatePlayerState;
         int state = host.playbackStateOf(player);
         if (updateState != null && state >= 0) {
@@ -531,9 +502,6 @@ final class PlayerUiAgent {
             return false;
         }
 
-        if (host.niagram1322) {
-            return Boolean.TRUE.equals(bridge.invoke(photoViewer, opener, message, null, dialogId, 0L, 0L, provider));
-        }
         Object[] args = new Object[]{message, dialogId, 0L, 0L, provider, Boolean.TRUE};
         if (host.photo.openPhotoList != null) {
             List<Object> items = playlistFor(message);

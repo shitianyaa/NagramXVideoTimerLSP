@@ -395,12 +395,10 @@ final class VideoPlaylistSheet {
         }
         String size = cover ? "640_360" : "96_64";
         if (!cover) bridge.invokeNamed(thumbnail, "setImageDrawable", (Object) null);
-        if (host.niagram1322) bridge.invokeNamed(thumbnail, "t", location, size, null, message);
-        else bridge.invokeNamed(thumbnail, "setImage", location, size, null, 0, message);
+        bridge.invokeNamed(thumbnail, "setImage", location, size, null, 0, message);
     }
 
     private Object thumbnailLocation(Object message, boolean cover) {
-        if (host.niagram1322) return bridge.invokeStatic(host.playerUi.alertClass, "c2", message);
         Object document = bridge.invoke(message, host.message.getDocument);
         Object thumbs = bridge.getField(document, "thumbs");
         Object thumb = bridge.invokeStatic(host.fileLoaderClass, "getClosestPhotoSizeWithSize", thumbs, cover ? 640 : 160);
@@ -412,17 +410,16 @@ final class VideoPlaylistSheet {
         Object receiver = bridge.invokeNamed(cover, "getImageReceiver");
         if (receiver == null) return;
         Object hostAnimations = bridge.invokeStatic(bridge.loadClass("org.telegram.messenger.SharedConfig"),
-                host.niagram1322 ? "c" : "animationsEnabled");
+                "animationsEnabled");
         boolean enabled = android.animation.ValueAnimator.areAnimatorsEnabled() && !Boolean.FALSE.equals(hostAnimations);
-        if (host.niagram1322) bridge.setField(receiver, "crossfadeWithOldImage", enabled);
-        else bridge.invokeNamed(receiver, "setCrossfadeWithOldImage", enabled);
+        bridge.invokeNamed(receiver, "setCrossfadeWithOldImage", enabled);
     }
 
     void preloadCover(Object message) {
         if (message == null) return;
         Object location = thumbnailLocation(message, true);
-        if (location != null && bridge.getField(location, host.niagram1322 ? "g" : "path") == null) {
-            bridge.invokeNamed(fileLoader(message), host.niagram1322 ? "Z" : "loadFile",
+        if (location != null && bridge.getField(location, "path") == null) {
+            bridge.invokeNamed(fileLoader(message), "loadFile",
                     location, message, null, 0, 1);
         }
     }
@@ -460,12 +457,12 @@ final class VideoPlaylistSheet {
         if (attachPath instanceof String && !((String) attachPath).isEmpty()
                 && new java.io.File((String) attachPath).isFile()) return true;
         Object loader = fileLoader(message);
-        Object file = owner == null ? null : bridge.invokeNamed(loader, host.niagram1322 ? "Q" : "getPathToMessage",
+        Object file = owner == null ? null : bridge.invokeNamed(loader, "getPathToMessage",
                 owner, false, false);
         if (file instanceof java.io.File && ((java.io.File) file).isFile()) return true;
         Object document = bridge.invoke(message, host.message.getDocument);
         for (boolean cache : new boolean[]{false, true}) {
-            Object documentFile = bridge.invokeNamed(loader, host.niagram1322 ? "N" : "getPathToAttach", document, cache);
+            Object documentFile = bridge.invokeNamed(loader, "getPathToAttach", document, cache);
             if (documentFile instanceof java.io.File && ((java.io.File) documentFile).isFile()) return true;
         }
         return false;
@@ -474,7 +471,7 @@ final class VideoPlaylistSheet {
     private Object fileLoader(Object message) {
         Object account = bridge.getField(message, host.message.currentAccountField);
         return account instanceof Number ? bridge.invokeStatic(host.fileLoaderClass,
-                host.niagram1322 ? "H" : "getInstance", ((Number) account).intValue()) : null;
+                "getInstance", ((Number) account).intValue()) : null;
     }
 
     private TextView text(Context context, String value, int size, String color) {

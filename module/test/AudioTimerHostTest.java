@@ -33,12 +33,12 @@ final class AudioTimerHostTest {
         bridge.bindClasses(names);
         Constructor<?> constructor = HostProfile.class.getDeclaredConstructors()[0];
         constructor.setAccessible(true);
-        host = (HostProfile) constructor.newInstance(bridge, 1260, false, "test",
+        host = (HostProfile) constructor.newInstance(bridge, 1260, "test",
                 Viewer.class, Controller.class, Message.class, Player.class,
-                null, null, null, new PhotoViewerMembers(bridge, Viewer.class, null),
+                null, null, null, new PhotoViewerMembers(bridge, Viewer.class),
                 new MediaControllerMembers(bridge, Controller.class),
-                new VideoPlayerMembers(bridge, Player.class, null), new MessageObjectMembers(bridge, Message.class),
-                new MusicServiceMembers(bridge, null), new PlayerUiMembers(bridge, null, Alert.class, null));
+                new VideoPlayerMembers(bridge, Player.class), new MessageObjectMembers(bridge, Message.class),
+                new MusicServiceMembers(bridge, null), new PlayerUiMembers(bridge, null, Alert.class));
         // 原宿主按包级 MessageObject 名称匹配，本夹具使用嵌套类型，显式绑定相同签名。
         for (String name : new String[]{"playMessage", "pauseMessage"}) {
             Field member = MediaControllerMembers.class.getDeclaredField(name);

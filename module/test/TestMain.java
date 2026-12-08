@@ -41,7 +41,6 @@ public final class TestMain {
         testLostPlaybackSession();
         testIdentityMask();
         HookRegressionTest.run();
-        NiagramClassResolutionTest.run();
         AudioSleepTimerTest.run();
         AudioTimerHostTest.run();
 

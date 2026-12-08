@@ -23,28 +23,24 @@ final class SharedVideoMedia {
     private final Method load;
     private final Method addObserver;
     private final Method removeObserver;
-    private final String accountAccessor;
-    private final String notificationsAccessor;
     private final int event;
     private Runnable cancel;
 
-    SharedVideoMedia(HostBridge bridge, boolean obfuscated) {
+    SharedVideoMedia(HostBridge bridge) {
         this.bridge = bridge;
         connections = bridge.loadClass("org.telegram.tgnet.ConnectionsManager");
         mediaData = bridge.loadClass("org.telegram.messenger.MediaDataController");
         notifications = bridge.loadClass("org.telegram.messenger.NotificationCenter");
-        accountAccessor = obfuscated ? "c0" : "getInstance";
-        notificationsAccessor = obfuscated ? "g" : "getInstance";
-        load = bridge.findMethod(mediaData, obfuscated ? "P0" : "loadMedia", 12, m -> {
+        load = bridge.findMethod(mediaData, "loadMedia", 12, m -> {
             Class<?>[] parameters = m.getParameterTypes();
             return parameters[0] == long.class && parameters[5] == long.class && parameters[11] == boolean.class;
         });
-        addObserver = bridge.findMethod(notifications, obfuscated ? "a" : "addObserver", 2, m ->
+        addObserver = bridge.findMethod(notifications, "addObserver", 2, m ->
                 m.getParameterTypes()[0].isInterface() && m.getParameterTypes()[1] == int.class);
-        removeObserver = bridge.findMethod(notifications, obfuscated ? "p" : "removeObserver", 2, m ->
+        removeObserver = bridge.findMethod(notifications, "removeObserver", 2, m ->
                 addObserver != null && m.getParameterTypes()[0] == addObserver.getParameterTypes()[0]
                         && m.getParameterTypes()[1] == int.class);
-        Object value = bridge.getStaticField(notifications, obfuscated ? "V" : "mediaDidLoad");
+        Object value = bridge.getStaticField(notifications, "mediaDidLoad");
         event = value instanceof Number ? ((Number) value).intValue() : -1;
     }
 
@@ -54,8 +50,8 @@ final class SharedVideoMedia {
 
     boolean load(int account, long dialog, long topic, int offset, Result onResult) {
         if (!available() || cancel != null || dialog == 0) return false;
-        Object data = bridge.invokeStatic(mediaData, accountAccessor, account);
-        Object center = bridge.invokeStatic(notifications, notificationsAccessor, account);
+        Object data = bridge.invokeStatic(mediaData, "getInstance", account);
+        Object center = bridge.invokeStatic(notifications, "getInstance", account);
         Object guid = bridge.invokeStatic(connections, "generateClassGuid");
         if (data == null || center == null || !(guid instanceof Integer)) return false;
 
