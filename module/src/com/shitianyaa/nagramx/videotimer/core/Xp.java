@@ -11,21 +11,15 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
 
 /**
- * libxposed API 102 统一工具层：反射、Hook 包装、句柄登记与热重载。
+ * libxposed API 102 统一工具层：反射与 Hook 包装。
  */
 public final class Xp {
 
     public static final String TAG = "NagramXVideoTimer";
 
     private static volatile XposedModule MODULE;
-
-    private static final List<HookHandle> HOOKS =
-            Collections.synchronizedList(new ArrayList<HookHandle>());
 
     private Xp() {
     }
@@ -149,11 +143,9 @@ public final class Xp {
             return null;
         }
         try {
-            HookHandle handle = module().hook(method)
+            return module().hook(method)
                     .setExceptionMode(exceptionMode)
                     .intercept(hooker);
-            HOOKS.add(handle);
-            return handle;
         } catch (Throwable t) {
             log("hook FAILED: " + method.getDeclaringClass().getSimpleName() + "#" + method.getName(), t);
             return null;
@@ -169,33 +161,12 @@ public final class Xp {
             return null;
         }
         try {
-            HookHandle handle = module().hook(ctor)
+            return module().hook(ctor)
                     .setExceptionMode(exceptionMode)
                     .intercept(hooker);
-            HOOKS.add(handle);
-            return handle;
         } catch (Throwable t) {
             log("hook ctor FAILED: " + ctor.getDeclaringClass().getSimpleName(), t);
             return null;
-        }
-    }
-
-    public static int hookCount() {
-        return HOOKS.size();
-    }
-
-    public static void unhookAll() {
-        synchronized (HOOKS) {
-            for (HookHandle h : HOOKS) {
-                if (h != null) {
-                    try {
-                        h.unhook();
-                    } catch (Throwable t) {
-                        log("unhook 异常: " + t);
-                    }
-                }
-            }
-            HOOKS.clear();
         }
     }
 

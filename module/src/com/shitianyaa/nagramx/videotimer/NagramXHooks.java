@@ -144,10 +144,6 @@ final class NagramXHooks {
         }
     }
 
-    void dispose() {
-        audioTimer.dispose();
-    }
-
     private VideoBackgroundSession.ProbeResult probePlayback() {
         Object playing = media.playingMessage();
         boolean alive = media.hasSession();
