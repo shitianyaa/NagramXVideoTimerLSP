@@ -228,9 +228,13 @@ final class VideoBackgroundSession {
         this.onTick = onTick;
     }
 
-    void markBackgroundActive(boolean active) {
-        this.backgroundActive = active;
-        if (active) this.active = true;
+    void markBackgroundActive(boolean backgroundActive) {
+        setPlaybackState(active || backgroundActive, backgroundActive);
+    }
+
+    void setPlaybackState(boolean active, boolean backgroundActive) {
+        this.active = active;
+        this.backgroundActive = backgroundActive;
         notifyTick();
     }
 

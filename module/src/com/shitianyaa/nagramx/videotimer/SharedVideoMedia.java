@@ -31,9 +31,13 @@ final class SharedVideoMedia {
         connections = bridge.loadClass("org.telegram.tgnet.ConnectionsManager");
         mediaData = bridge.loadClass("org.telegram.messenger.MediaDataController");
         notifications = bridge.loadClass("org.telegram.messenger.NotificationCenter");
-        load = bridge.findMethod(mediaData, "loadMedia", 12, m -> {
+        Method load12 = bridge.findMethod(mediaData, "loadMedia", 12, m -> {
             Class<?>[] parameters = m.getParameterTypes();
             return parameters[0] == long.class && parameters[5] == long.class && parameters[11] == boolean.class;
+        });
+        load = load12 != null ? load12 : bridge.findMethod(mediaData, "loadMedia", 11, m -> {
+            Class<?>[] parameters = m.getParameterTypes();
+            return parameters[0] == long.class && parameters[5] == long.class && parameters[10] == String.class;
         });
         addObserver = bridge.findMethod(notifications, "addObserver", 2, m ->
                 m.getParameterTypes()[0].isInterface() && m.getParameterTypes()[1] == int.class);
@@ -86,7 +90,11 @@ final class SharedVideoMedia {
         };
         bridge.invoke(center, addObserver, observer, event);
         main.postDelayed(timeout, 12_000L);
-        bridge.invoke(data, load, dialog, PAGE_SIZE, offset, 0, VIDEOS_ONLY, topic, 1, guid, 0, null, null, true);
+        if (load.getParameterCount() == 11) {
+            bridge.invoke(data, load, dialog, PAGE_SIZE, offset, 0, VIDEOS_ONLY, topic, 1, guid, 0, null, null);
+        } else {
+            bridge.invoke(data, load, dialog, PAGE_SIZE, offset, 0, VIDEOS_ONLY, topic, 1, guid, 0, null, null, true);
+        }
         return true;
     }
 

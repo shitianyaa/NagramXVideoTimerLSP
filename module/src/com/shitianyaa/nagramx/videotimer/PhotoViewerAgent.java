@@ -7,7 +7,7 @@ import android.os.Looper;
 import android.view.View;
 import android.widget.Toast;
 
-import java.lang.reflect.Method;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -26,10 +26,13 @@ final class PhotoViewerAgent {
     private static final int ACCENT_COLOR = 0xFF73B4EC;
     private static final int ACCENT_SELECTOR_COLOR = 0x0F73B4EC;
 
-    private static class MenuEntry {
-        final View item;
-        MenuEntry(View item) {
-            this.item = item;
+    private static final class MenuEntry {
+        final WeakReference<Object> menu;
+        final WeakReference<View> item;
+
+        MenuEntry(Object menu, View item) {
+            this.menu = new WeakReference<>(menu);
+            this.item = new WeakReference<>(item);
         }
     }
 
@@ -85,11 +88,9 @@ final class PhotoViewerAgent {
     }
 
     private void injectMenu(Object photoViewer) {
-        synchronized (injected) {
-            if (injected.containsKey(photoViewer)) return;
-        }
-
         Object videoMenu = bridge.getField(photoViewer, photo.videoItemField);
+        if (injectedItem(photoViewer, videoMenu) != null) return;
+
         Object activityObj = bridge.invoke(photoViewer, photo.getParentActivity);
         if (!(activityObj instanceof Activity)) activityObj = bridge.getField(photoViewer, photo.parentActivityField);
         if (videoMenu == null || !(activityObj instanceof Activity)) {
@@ -98,30 +99,23 @@ final class PhotoViewerAgent {
         }
         Activity activity = (Activity) activityObj;
 
-        Method addSubItem = bridge.findMethod(videoMenu.getClass(), "addSubItem", 3, m -> {
-            Class<?>[] p = m.getParameterTypes();
-            return p[0] == int.class && p[1] == int.class && CharSequence.class.isAssignableFrom(p[2]);
-        });
-        if (addSubItem == null) {
-            logger.log("ActionBarMenuItem.addSubItem 签名不匹配，放弃注入定时菜单", null);
-            return;
-        }
-
-        View listenItem = listen == null ? null : listen.addMenuItem(photoViewer, activity, videoMenu, addSubItem);
+        View listenItem = listen == null ? null : listen.addMenuItem(photoViewer, activity, videoMenu);
         if (listenItem == null) return;
-        synchronized (injected) {
-            injected.put(photoViewer, new MenuEntry(listenItem));
-        }
-        synchronized (attempts) {
-            attempts.remove(photoViewer);
-        }
+        injected.put(photoViewer, new MenuEntry(videoMenu, listenItem));
+        attempts.remove(photoViewer);
         hideNativeTimerItem(photoViewer);
         refreshMenuState(photoViewer);
         logger.log("已注入 PhotoViewer 听视频菜单", null);
     }
 
+    private View injectedItem(Object viewer, Object videoMenu) {
+        if (videoMenu == null) return null;
+        MenuEntry entry = injected.get(viewer);
+        return entry != null && entry.menu.get() == videoMenu ? entry.item.get() : null;
+    }
+
     void hideNativeTimerItem(Object viewer) {
-        if (!injected.containsKey(viewer)) return;
+        if (injectedItem(viewer, bridge.getField(viewer, photo.videoItemField)) == null) return;
         Object item = bridge.getField(viewer, photo.nativeTimerItemField);
         if (item instanceof View) ((View) item).setVisibility(View.GONE);
     }
@@ -144,12 +138,9 @@ final class PhotoViewerAgent {
     }
 
     void refreshMenuState(Object photoViewer) {
-        MenuEntry entry;
-        synchronized (injected) {
-            entry = photoViewer != null ? injected.get(photoViewer) : null;
-        }
-        if (entry == null || entry.item == null) return;
-        Context context = entry.item.getContext();
+        View item = injectedItem(photoViewer, bridge.getField(photoViewer, photo.videoItemField));
+        if (item == null) return;
+        Context context = item.getContext();
         if (context == null) return;
 
         TimerState state = session.snapshot();
@@ -163,16 +154,11 @@ final class PhotoViewerAgent {
         }
         int accent = theme != null ? theme.resolveDarkAccent(ACCENT_COLOR) : ACCENT_COLOR;
         int accentSelector = theme != null ? theme.alpha(accent, 0x0F) : ACCENT_SELECTOR_COLOR;
-        bridge.invokeNamed(entry.item, "setSubtext", subtext.isEmpty() ? null : subtext);
+        bridge.invokeNamed(item, "setSubtext", subtext.isEmpty() ? null : subtext);
+        AudioTimerMenu.applyEnabledColor(bridge, item, state.active,
+                MENU_TEXT_COLOR, MENU_TEXT_COLOR, accent);
         bridge.invokeNamed(
-                entry.item,
-                "setEnabledByColor",
-                state.active,
-                MENU_TEXT_COLOR,
-                accent
-        );
-        bridge.invokeNamed(
-                entry.item,
+                item,
                 "setSelectorColor",
                 state.active ? accentSelector : MENU_SELECTOR_COLOR
         );
@@ -189,25 +175,37 @@ final class PhotoViewerAgent {
     }
 
     private boolean transferToMediaController(Object photoViewer, Object player, Object message) {
+        boolean usesViewerInject = host.media.injectVideoPlayer == null && photo.injectToMediaController != null;
+        Object wasInjected = usesViewerInject ? bridge.getField(photoViewer, photo.playerInjectedField) : null;
+        Object wasPlaying = usesViewerInject ? bridge.getField(photoViewer, photo.isPlayingField) : null;
+        Object previousTransfer = transferredPlayer;
         transferredPlayer = player;
-        Object controller = media.controller();
-        if (controller == null) return false;
-
-        Method inject = host.media.injectVideoPlayer;
-        if (inject != null) {
+        boolean transferred = false;
+        try {
             // injectVideoPlayer synchronously broadcasts playback start while the
             // viewer is still visible. Chat listeners must not reclaim its surface.
-            MessageIdentityMask.around(MessageIdentityMask.Spec.asMusicHidingVideo(message),
-                    () -> bridge.invoke(controller, inject, player, message));
-        } else if (photo.injectToMediaController != null) {
-            bridge.invoke(photoViewer, photo.injectToMediaController);
+            boolean injected = MessageIdentityMask.around(MessageIdentityMask.Spec.asMusicHidingVideo(message),
+                    () -> media.injectVideoPlayer(photoViewer, player, message));
+            if (!injected || media.activePlayer() != player) return false;
+            detachPlayer(photoViewer);
+            transferred = true;
+            return true;
+        } finally {
+            if (!transferred) {
+                transferredPlayer = previousTransfer;
+                if (usesViewerInject) {
+                    bridge.setField(photoViewer, photo.videoPlayerField, player);
+                    if (wasInjected != null) bridge.setField(photoViewer, photo.playerInjectedField, wasInjected);
+                    if (wasPlaying != null) bridge.setField(photoViewer, photo.isPlayingField, wasPlaying);
+                }
+            }
         }
-        if (bridge.getField(controller, host.media.videoPlayerField) != player) return false;
+    }
 
+    private void detachPlayer(Object photoViewer) {
         bridge.setField(photoViewer, photo.videoPlayerField, null);
         bridge.setField(photoViewer, photo.playerInjectedField, true);
         bridge.setField(photoViewer, photo.isPlayingField, false);
-        return true;
     }
 
     @SuppressWarnings("unchecked")
@@ -226,15 +224,14 @@ final class PhotoViewerAgent {
         return result.size() <= 1 && playerUi != null ? playerUi.playlistFor(current) : result;
     }
 
-    void preservePlayerOnClose(Object photoViewer) {
-        preservePlayerOnClose(photoViewer, null);
+    boolean preservePlayerOnClose(Object photoViewer) {
+        return preservePlayerOnClose(photoViewer, null);
     }
 
-    void preservePlayerOnClose(Object photoViewer, List<Object> playlist) {
+    boolean preservePlayerOnClose(Object photoViewer, List<Object> playlist) {
         Object player = host.playerOf(photoViewer);
         Object message = host.messageOf(photoViewer);
         if (message != null && host.isVideoMessage(message) && player == null) {
-            Object controller = media.controller();
             boolean accepted = media.play(message);
             if (accepted) {
                 logger.log("视频加载转入后台：message=" + host.messageIdOf(message), null);
@@ -242,27 +239,25 @@ final class PhotoViewerAgent {
                 media.postPlayStateChanged();
                 if (playerUi != null) playerUi.notifyPlaybackStarted();
             } else logger.log("视频加载转后台失败，保留定时设置", null);
-            return;
+            return accepted;
         }
         if (player == null || message == null || !host.isVideoMessage(message)) {
             logger.log("关闭视频时无法转后台：player=" + (player != null) + ", message=" + (message != null), null);
-            return;
+            return false;
         }
 
         Object controller = media.controller();
-        if (controller == null) return;
+        if (controller == null) return false;
         Object currentMediaVideo = host.bridge.getField(controller, host.media.videoPlayerField);
         if (currentMediaVideo == player) {
             // A retained surface-handshake reference is not necessarily a media session.
-            if (media.playingMessage() == null) {
-                MessageIdentityMask.around(MessageIdentityMask.Spec.asMusicHidingVideo(message),
-                        () -> bridge.invoke(controller, host.media.injectVideoPlayer, player, message));
+            if (media.playingMessage() == null && !MessageIdentityMask.around(
+                    MessageIdentityMask.Spec.asMusicHidingVideo(message), () -> media.injectVideoPlayer(player, message))) {
+                return false;
             }
             // Original PhotoViewer.releasePlayer releases its own videoPlayer.
             // Ownership is detached by clearing that reference, not by fork flags.
-            bridge.setField(photoViewer, photo.playerInjectedField, true);
-            bridge.setField(photoViewer, photo.videoPlayerField, null);
-            bridge.setField(photoViewer, photo.isPlayingField, false);
+            detachPlayer(photoViewer);
 
             session.markBackgroundActive(true);
             media.startMusicPlayerService();
@@ -270,7 +265,7 @@ final class PhotoViewerAgent {
             if (playerUi != null) {
                 playerUi.notifyPlaybackStarted();
             }
-            return;
+            return true;
         }
 
         Object isPlaying = host.bridge.invoke(player, host.player.isPlaying);
@@ -283,7 +278,6 @@ final class PhotoViewerAgent {
             if (p > 0L && p != MediaControllerAgent.TIME_UNSET) position = p;
         }
 
-        host.bridge.invoke(player, host.player.setLooping, false);
         boolean started = media.startBackgroundPlayback(
                 player,
                 message,
@@ -291,25 +285,17 @@ final class PhotoViewerAgent {
                 position,
                 (transferPlayer, transferMessage) -> transferToMediaController(photoViewer, transferPlayer, transferMessage)
         );
-        if (started) {
-            logger.log("视频转入后台成功：message=" + host.messageIdOf(message) + ", timer=" + session.isArmed(), null);
-            session.markBackgroundActive(true);
-            bridge.setField(photoViewer, photo.playerInjectedField, true);
-            bridge.setField(photoViewer, photo.videoPlayerField, null);
-            bridge.setField(photoViewer, photo.isPlayingField, false);
+        if (!started) return false;
 
-            if (paused) {
-                host.bridge.setField(controller, host.media.isPausedField, true);
-                Object vp = host.bridge.getField(controller, host.media.videoPlayerField);
-                if (vp != null) {
-                    host.bridge.invoke(vp, host.player.pause);
-                }
-            }
-            media.postPlayStateChanged();
-            if (playerUi != null) {
-                playerUi.notifyPlaybackStarted();
-            }
+        bridge.invoke(player, host.player.setLooping, false);
+        logger.log("视频转入后台成功：message=" + host.messageIdOf(message) + ", timer=" + session.isArmed(), null);
+        if (paused) {
+            bridge.setField(controller, host.media.isPausedField, true);
+            bridge.invoke(player, host.player.pause);
         }
+        media.postPlayStateChanged();
+        if (playerUi != null) playerUi.notifyPlaybackStarted();
+        return true;
     }
 
     private static final int PROGRESS_NONE = -1;

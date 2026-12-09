@@ -19,7 +19,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.WeakHashMap;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /**
  * 顶部迷你播放器与播放列表弹层。
@@ -27,6 +30,9 @@ import java.util.WeakHashMap;
 final class PlayerUiAgent {
 
     private static final long REOPEN_DELAY_MS = 200L;
+    private static final int FULLSCREEN_HANDOFF_CHECKS = 10;
+
+    private enum HandoffResult { ADOPTED, FAILED, CANCELLED }
 
     private final HostProfile host;
     private final VideoBackgroundSession session;
@@ -45,6 +51,8 @@ final class PlayerUiAgent {
     private Object lastProbedMessage = null;
     private boolean lastProbedIsVideo = false;
     private List<Object> fullscreenPlaylist = Collections.emptyList();
+    private boolean openingFullscreen;
+    private Object closingFailedViewer;
 
     PlayerUiAgent(
             HostProfile host,
@@ -89,7 +97,9 @@ final class PlayerUiAgent {
                 throw new RuntimeException(t);
             }
         }
-        Object playlistObj = bridge.invoke(host.mediaController(), host.media.getPlaylist);
+        Object playlistObj = host.media.getPlaylist != null
+                ? bridge.invoke(host.mediaController(), host.media.getPlaylist)
+                : bridge.getField(host.mediaController(), host.media.playlistField);
         List<Object> targets = new ArrayList<>();
         targets.add(current);
         if (playlistObj instanceof List) {
@@ -107,6 +117,12 @@ final class PlayerUiAgent {
 
     <T> T wrapContextView(MessageIdentityMask.Action<T> body) {
         return asMusicHidingVideo(body);
+    }
+
+    <T> T wrapPlaybackBarCheck(Object view, MessageIdentityMask.Action<T> body) {
+        Object current = Boolean.TRUE.equals(bridge.getField(view, ui.isLocationField)) ? null : backgroundVideo();
+        Object owner = bridge.getField(current, host.message.messageOwnerField);
+        return MessageIdentityMask.around(MessageIdentityMask.Spec.asMusicHidingVideo(current, owner), body);
     }
 
     private boolean isAudioContextView(Object view) {
@@ -135,7 +151,7 @@ final class PlayerUiAgent {
 
     List<Object> playlistFor(Object current) {
         for (Object item : fullscreenPlaylist) {
-            if (host.dialogIdOf(item) == host.dialogIdOf(current) && host.messageIdOf(item) == host.messageIdOf(current)) {
+            if (sameMessage(item, current)) {
                 return new ArrayList<>(fullscreenPlaylist);
             }
         }
@@ -322,12 +338,7 @@ final class PlayerUiAgent {
                 views = new ArrayList<>(contextViews.keySet());
             }
             for (Object view : views) {
-                wrapContextView(() -> {
-                    if (ui.checkPlayer != null) {
-                        bridge.invoke(view, ui.checkPlayer, true);
-                    }
-                    return null;
-                });
+                bridge.invoke(view, ui.checkPlayer, true);
             }
             refreshCountdown(true);
         };
@@ -339,8 +350,8 @@ final class PlayerUiAgent {
         return openInFullscreen(cellOrTarget, null);
     }
 
-    boolean openInFullscreen(Object cellOrTarget, Runnable onOpened) {
-        if (cellOrTarget == null) return false;
+    boolean openInFullscreen(Object cellOrTarget, Consumer<Boolean> onFinished) {
+        if (cellOrTarget == null || openingFullscreen) return false;
         Object target = cellOrTarget;
         if (ui.cellGetMessageObject != null && ui.cellGetMessageObject.getDeclaringClass().isInstance(cellOrTarget)) {
             Object fromCell = bridge.invoke(cellOrTarget, ui.cellGetMessageObject);
@@ -358,96 +369,188 @@ final class PlayerUiAgent {
         Activity activity = (Activity) activityObj;
 
         Object photoViewer = bridge.invoke(null, host.photo.getInstance);
-        if (photoViewer == null) return false;
-        if (onOpened != null && host.isPhotoVisible(photoViewer)) return false;
-        Object provider = bridge.newInstance("org.telegram.ui.PhotoViewer$EmptyPhotoViewerProvider");
-        if (provider == null || host.photo.openPhoto == null || host.photo.setParentActivity == null ||
-                host.media.cleanupPlayer4 == null || host.media.playMessage == null) {
+        if (photoViewer == null || host.isPhotoVisible(photoViewer)) return false;
+        Method opener = host.photo.openPhotoList;
+        Object provider = host.photo.newOpenProvider(bridge, opener);
+        if (provider == null) {
+            opener = host.photo.openPhoto;
+            provider = host.photo.newOpenProvider(bridge, opener);
+        }
+        if (provider == null || host.photo.setParentActivity == null || host.media.cleanupPlayer4 == null) {
             logger.log("全屏转交所需的宿主接口不完整", null);
             return false;
         }
 
         Object alert = bridge.getStaticField(ui.alertInstanceField);
-        if (onOpened == null && alert != null) {
+        if (onFinished == null && alert != null) {
             bridge.invokeNamed(alert, "dismiss");
         }
 
-        final Object finalTarget = target;
-        Runnable reopen = () -> {
-            try {
-                if (!session.isBackgroundActive()) return;
-                MediaControllerAgent playback = new MediaControllerAgent(host, session, logger);
-                Object playing = playback.playingMessage();
-                boolean sameItem = playing != null && host.dialogIdOf(playing) == host.dialogIdOf(finalTarget) &&
-                        host.messageIdOf(playing) == host.messageIdOf(finalTarget);
-                boolean paused = sameItem && Boolean.TRUE.equals(bridge.getField(controller, host.media.isPausedField));
-                bridge.invoke(photoViewer, host.photo.setParentActivity, activity, null, null);
-                Object playlistObj = bridge.getField(controller, host.media.playlistField);
-                List<Object> playlist = playlistObj instanceof List ? new ArrayList<>((List<?>) playlistObj) : Collections.singletonList(finalTarget);
-                fullscreenPlaylist = new ArrayList<>(playlist);
-                if (!sameItem) {
-                    // PhotoViewer owns loading/streaming of the selected video. Do not
-                    // tear down the old player while waiting for MediaController's download.
-                    session.markBackgroundActive(false);
-                    if (openPhoto(photoViewer, finalTarget, provider)) {
-                        bridge.invoke(controller, host.media.cleanupPlayer4, true, true, false, false);
-                        bridge.invoke(controller, host.media.resetGoingToShowMessageObject);
-                        if (onOpened != null) onOpened.run();
-                    } else {
-                        session.markBackgroundActive(true);
-                        logger.log("所选视频打开失败，保留原后台播放器", null);
-                    }
-                    return;
-                }
-                Object player = bridge.getField(controller, host.media.videoPlayerField);
-                if (player == null) {
-                    logger.log("所选视频播放器尚未就绪，保留后台播放", null);
-                    return;
-                }
-                long position = playback.positionMs();
-                bridge.invoke(controller, host.media.cleanupPlayer4, true, true, false, true);
-                if (openPhoto(photoViewer, finalTarget, provider) && (host.playerOf(photoViewer) == player ||
-                        bridge.getField(photoViewer, "injectingVideoPlayer") == player)) {
-                    // Original cleanupPlayer transfers the player but retains its
-                    // reference for the surface handshake. Relinquish it after adoption.
-                    if (host.playerOf(photoViewer) == player) bridge.setField(controller, host.media.videoPlayerField, null);
-                    restoreViewerPlayback(photoViewer, player, finalTarget, paused);
-                    bridge.invoke(controller, host.media.resetGoingToShowMessageObject);
-                    if (onOpened != null) onOpened.run();
-                } else {
-                    logger.log("宿主拒绝接入全屏播放器，恢复后台播放", null);
-                    bridge.setField(photoViewer, "injectingVideoPlayer", null);
-                    if (host.playerOf(photoViewer) == player) {
-                        bridge.setField(photoViewer, host.photo.videoPlayerField, null);
-                    }
-                    MediaControllerAgent recovery = playback;
-                    recovery.startBackgroundPlayback(player, finalTarget, playlist, position, (p, m) -> {
-                        bridge.invoke(controller, host.media.injectVideoPlayer, p, m);
-                        return bridge.getField(controller, host.media.videoPlayerField) == p;
-                    });
-                    if (paused) recovery.pausePlayback();
-                    recovery.postPlayStateChanged();
-                }
-            } catch (Throwable t) {
-                logger.log("回到全屏失败", t);
+        MediaControllerAgent playback = new MediaControllerAgent(host, session, logger);
+        Object sourceMessage = playback.playingMessage();
+        Object sourcePlayer = playback.activePlayer();
+        openingFullscreen = true;
+        Consumer<Boolean> finish = opened -> {
+            openingFullscreen = false;
+            if (onFinished != null) {
+                onFinished.accept(opened);
             }
         };
-        if (onOpened == null) mainHandler.postDelayed(reopen, REOPEN_DELAY_MS);
-        else reopen.run();
+        final Object finalTarget = target;
+        final Method finalOpener = opener;
+        final Object finalProvider = provider;
+        Runnable reopen = () -> {
+            if (!session.isBackgroundActive() || !sameMessage(playback.playingMessage(), sourceMessage)
+                    || (sourcePlayer != null && playback.activePlayer() != sourcePlayer) || host.isPhotoVisible(photoViewer)
+                    || !bridge.invokeVoid(photoViewer, host.photo.setParentActivity, activity, null, null)) {
+                finish.accept(false);
+                return;
+            }
+            Object playlistObj = bridge.getField(controller, host.media.playlistField);
+            List<Object> playlist = playlistObj instanceof List
+                    ? new ArrayList<>((List<?>) playlistObj) : Collections.singletonList(finalTarget);
+            fullscreenPlaylist = playlist;
+            if (!sameMessage(playback.playingMessage(), finalTarget)) {
+                // PhotoViewer handles loading a different video before the old player is released.
+                session.markBackgroundActive(false);
+                boolean opened = openPhoto(photoViewer, finalTarget, finalOpener, finalProvider);
+                if (opened) {
+                    bridge.invoke(controller, host.media.cleanupPlayer4, true, true, false, false);
+                    host.resetGoingToShowMessage(controller);
+                } else {
+                    session.markBackgroundActive(true);
+                    logger.log("所选视频打开失败，保留原后台播放器", null);
+                }
+                finish.accept(opened);
+                return;
+            }
+            Object player = bridge.getField(controller, host.media.videoPlayerField);
+            if (player == null) {
+                logger.log("所选视频播放器尚未就绪，保留后台播放", null);
+                finish.accept(false);
+                return;
+            }
+            boolean paused = playback.isPaused();
+            long position = playback.positionMs();
+            float speed = host.playbackSpeedOf(player);
+            boolean transferred = bridge.invokeVoid(controller, host.media.cleanupPlayer4, true, true, false, true);
+            // Some hosts retain this handle until adoption; losing it later means cleanup won.
+            boolean retained = playback.activePlayer() == player;
+            BooleanSupplier ownsController = () -> ownsHandoffController(playback, player, finalTarget, retained);
+            boolean opened = transferred && openPhoto(photoViewer, finalTarget, finalOpener, finalProvider);
+            Consumer<HandoffResult> finishHandoff = result -> {
+                if (result == HandoffResult.ADOPTED) {
+                    if (bridge.getField(controller, host.media.videoPlayerField) == player) {
+                        bridge.setField(controller, host.media.videoPlayerField, null);
+                    }
+                    session.markBackgroundActive(false);
+                    restoreViewerPlayback(photoViewer, player, paused, speed);
+                    host.resetGoingToShowMessage(controller);
+                } else if (result == HandoffResult.FAILED && (playback.activePlayer() == player
+                        || bridge.getField(photoViewer, "injectingVideoPlayer") == player || host.playerOf(photoViewer) == player)) {
+                    restoreBackgroundPlayback(photoViewer, player, finalTarget, playlist, position, paused, speed, playback,
+                            ownsController);
+                } else {
+                    clearPendingPlayer(photoViewer, player);
+                }
+                finish.accept(result == HandoffResult.ADOPTED);
+            };
+            awaitViewerPlayer(photoViewer, player, finalTarget, ownsController, false,
+                    opened ? FULLSCREEN_HANDOFF_CHECKS : 0, finishHandoff);
+        };
+        if (onFinished == null) {
+            if (!mainHandler.postDelayed(reopen, REOPEN_DELAY_MS)) {
+                openingFullscreen = false;
+                return false;
+            }
+        } else {
+            reopen.run();
+        }
         return true;
     }
 
-    private void restoreViewerPlayback(Object viewer, Object player, Object target, boolean paused) {
-        if (host.playerOf(viewer) != player) {
-            mainHandler.postDelayed(() -> {
-                if (host.playerOf(viewer) == player && host.messageOf(viewer) == target) {
-                    restoreViewerPlayback(viewer, player, target, paused);
-                }
-            }, REOPEN_DELAY_MS);
-            return;
+    private boolean sameMessage(Object a, Object b) {
+        return a != null && b != null && host.dialogIdOf(a) == host.dialogIdOf(b)
+                && host.messageIdOf(a) == host.messageIdOf(b)
+                && Objects.equals(bridge.getField(a, host.message.currentAccountField),
+                        bridge.getField(b, host.message.currentAccountField));
+    }
+
+    private boolean ownsHandoffController(MediaControllerAgent playback, Object player, Object target, boolean retained) {
+        if (!session.isActive() || (session.isBackgroundActive() && playback.hasSession())
+                || bridge.getField(playback.controller(), host.media.audioPlayerField) != null) return false;
+        Object currentPlayer = playback.activePlayer();
+        Object currentMessage = playback.playingMessage();
+        return (currentPlayer == player || (!retained && currentPlayer == null))
+                && (currentMessage == null || sameMessage(currentMessage, target));
+    }
+
+    private void awaitViewerPlayer(Object viewer, Object player, Object target, BooleanSupplier ownsController,
+                                   boolean wasVisible, int remaining, Consumer<HandoffResult> finish) {
+        boolean visible = host.isPhotoVisible(viewer);
+        Object current = host.messageOf(viewer);
+        Object viewerPlayer = host.playerOf(viewer);
+        if (!ownsController.getAsBoolean() || (wasVisible && !visible)
+                || (visible && ((current != null && !sameMessage(current, target))
+                        || (viewerPlayer != null && viewerPlayer != player)))) {
+            finish.accept(HandoffResult.CANCELLED);
+        } else if (visible && sameMessage(current, target) && viewerPlayer == player) {
+            finish.accept(HandoffResult.ADOPTED);
+        } else if (remaining <= 0 || !mainHandler.postDelayed(() -> awaitViewerPlayer(viewer, player, target,
+                ownsController, visible, remaining - 1, finish), REOPEN_DELAY_MS)) {
+            finish.accept(HandoffResult.FAILED);
         }
+    }
+
+    private void clearPendingPlayer(Object viewer, Object player) {
+        if (bridge.getField(viewer, "injectingVideoPlayer") == player) {
+            bridge.setField(viewer, "injectingVideoPlayer", null);
+        }
+    }
+
+    private void restoreBackgroundPlayback(Object viewer, Object player, Object target, List<Object> playlist,
+                                           long position, boolean paused, float speed, MediaControllerAgent playback,
+                                           BooleanSupplier ownsController) {
+        logger.log("全屏播放器交接失败，尝试恢复后台播放", null);
+        clearPendingPlayer(viewer, player);
+        if (host.playerOf(viewer) == player) {
+            bridge.setField(viewer, host.photo.videoPlayerField, null);
+        }
+        if (host.isPhotoVisible(viewer) && sameMessage(host.messageOf(viewer), target)) {
+            closingFailedViewer = viewer;
+            try {
+                bridge.invoke(viewer, host.photo.closePhoto, false, true);
+            } finally {
+                closingFailedViewer = null;
+            }
+        }
+        // Closing the viewer can synchronously start another host session.
+        if (!ownsController.getAsBoolean()) return;
+        if (Float.isFinite(speed)) bridge.invoke(player, host.player.setPlaybackSpeed, speed);
+        host.resetGoingToShowMessage(playback.controller());
+        if (playback.startBackgroundPlayback(player, target, playlist, position, playback::injectVideoPlayer)) {
+            if (paused) playback.pausePlayback();
+            playback.postPlayStateChanged();
+            notifyPlaybackStarted();
+        }
+    }
+
+    boolean isClosingFailedViewer(Object viewer) {
+        return closingFailedViewer == viewer;
+    }
+
+    private void restoreViewerPlayback(Object viewer, Object player, boolean paused, float speed) {
         bridge.setField(viewer, host.photo.manuallyPausedField, paused);
         if (paused) bridge.invoke(player, host.player.pause);
+        if (Float.isFinite(speed)) {
+            Method chooseSpeed = host.photo.chooseSpeed;
+            boolean applied = chooseSpeed != null && (chooseSpeed.getParameterTypes()[0] == float.class
+                    ? bridge.invokeVoid(viewer, chooseSpeed, speed, true, false)
+                    : bridge.invokeVoid(viewer, chooseSpeed, true, false, speed));
+            if (!applied) {
+                bridge.invoke(player, host.player.setPlaybackSpeed, speed);
+            }
+        }
         Method updateState = host.photo.updatePlayerState;
         int state = host.playbackStateOf(player);
         if (updateState != null && state >= 0) {
@@ -494,25 +597,26 @@ final class PlayerUiAgent {
         return jumpToMessageObject(target);
     }
 
-    private boolean openPhoto(Object photoViewer, Object message, Object provider) {
+    private boolean openPhoto(Object photoViewer, Object message, Method opener, Object provider) {
         long dialogId = host.dialogIdOf(message);
-        Method opener = host.photo.openPhoto;
-        if (opener == null || provider == null) {
-            logger.log("找不到 PhotoViewer.openPhoto 兼容重载", null);
-            return false;
-        }
-
-        Object[] args = new Object[]{message, dialogId, 0L, 0L, provider, Boolean.TRUE};
-        if (host.photo.openPhotoList != null) {
+        if (opener == host.photo.openPhotoList) {
             List<Object> items = playlistFor(message);
             for (int index = 0; index < items.size(); index++) {
-                if (host.messageIdOf(items.get(index)) == host.messageIdOf(message)
-                        && host.dialogIdOf(items.get(index)) == dialogId) {
-                    return Boolean.TRUE.equals(bridge.invoke(photoViewer, host.photo.openPhotoList,
-                            new ArrayList<>(items), index, dialogId, 0L, 0L, provider));
+                if (sameMessage(items.get(index), message)) {
+                    return invokePhotoOpener(photoViewer, opener, new ArrayList<>(items), index, dialogId, 0L, 0L, provider);
                 }
             }
+            return false;
         }
-        return Boolean.TRUE.equals(bridge.invoke(photoViewer, opener, args));
+        Class<?>[] params = opener.getParameterTypes();
+        Object[] openArgs = HostProfile.isChatActivityType(bridge, params[1])
+                ? new Object[]{message, null, dialogId, 0L, 0L, provider}
+                : new Object[]{message, dialogId, 0L, 0L, provider, Boolean.TRUE};
+        return invokePhotoOpener(photoViewer, opener, openArgs);
+    }
+
+    private boolean invokePhotoOpener(Object viewer, Method opener, Object... args) {
+        return opener.getReturnType() == void.class ? bridge.invokeVoid(viewer, opener, args)
+                : Boolean.TRUE.equals(bridge.invoke(viewer, opener, args));
     }
 }

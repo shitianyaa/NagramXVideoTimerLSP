@@ -17,7 +17,9 @@ final class ListenVideoIcons extends Drawable {
     private static final float VIEWPORT = 24f;
     private static final float STROKE = 1.65f;
 
-    private final boolean timer;
+    private enum Icon { LISTEN, TIMER, PREVIOUS }
+
+    private final Icon icon;
     private final int sizePx;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF arc = new RectF();
@@ -32,15 +34,19 @@ final class ListenVideoIcons extends Drawable {
     private PorterDuff.Mode lastTintMode;
 
     static ListenVideoIcons listen(Context context, int color) {
-        return new ListenVideoIcons(context, false, color);
+        return new ListenVideoIcons(context, Icon.LISTEN, color);
     }
 
     static ListenVideoIcons timer(Context context, int color) {
-        return new ListenVideoIcons(context, true, color);
+        return new ListenVideoIcons(context, Icon.TIMER, color);
     }
 
-    private ListenVideoIcons(Context context, boolean timer, int color) {
-        this.timer = timer;
+    static ListenVideoIcons previous(Context context, int color) {
+        return new ListenVideoIcons(context, Icon.PREVIOUS, color);
+    }
+
+    private ListenVideoIcons(Context context, Icon icon, int color) {
+        this.icon = icon;
         this.color = color;
         sizePx = Math.max(1, Math.round(VIEWPORT * context.getResources().getDisplayMetrics().density));
         setBounds(0, 0, sizePx, sizePx);
@@ -73,9 +79,25 @@ final class ListenVideoIcons extends Drawable {
         int save = canvas.save();
         canvas.translate(b.exactCenterX() - size / 2f, b.exactCenterY() - size / 2f);
         canvas.scale(size / VIEWPORT, size / VIEWPORT);
-        if (timer) drawTimer(canvas);
-        else drawListen(canvas);
+        switch (icon) {
+            case LISTEN:
+                drawListen(canvas);
+                break;
+            case TIMER:
+                drawTimer(canvas);
+                break;
+            case PREVIOUS:
+                drawPrevious(canvas);
+                break;
+        }
         canvas.restoreToCount(save);
+    }
+
+    private void drawPrevious(Canvas canvas) {
+        canvas.drawLine(5.5f, 5.5f, 5.5f, 18.5f, paint);
+        canvas.drawLine(9f, 12f, 18.5f, 5.5f, paint);
+        canvas.drawLine(18.5f, 5.5f, 18.5f, 18.5f, paint);
+        canvas.drawLine(18.5f, 18.5f, 9f, 12f, paint);
     }
 
     private void drawListen(Canvas canvas) {

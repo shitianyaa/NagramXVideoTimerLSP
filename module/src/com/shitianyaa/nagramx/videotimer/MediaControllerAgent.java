@@ -4,6 +4,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.media.AudioManager;
 
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -52,8 +54,11 @@ final class MediaControllerAgent {
     }
 
     boolean hasSession() {
-        return playingMessage() != null && (activePlayer() != null ||
-                Boolean.TRUE.equals(bridge.getField(controller(), media.downloadingCurrentMessageField)));
+        return playingMessage() != null && (activePlayer() != null || isDownloading());
+    }
+
+    boolean isDownloading() {
+        return Boolean.TRUE.equals(bridge.getField(controller(), media.downloadingCurrentMessageField));
     }
 
     boolean isPaused() {
@@ -78,11 +83,9 @@ final class MediaControllerAgent {
     }
 
     long durationMs() {
-        Object current = activePlayer();
-        Object fromPlayer = bridge.invoke(current, player.getDuration);
-        if (fromPlayer instanceof Number) {
-            long d = ((Number) fromPlayer).longValue();
-            if (d > 0L && d != TIME_UNSET) return d;
+        long duration = playerDurationMs(activePlayer());
+        if (duration > 0L) {
+            return duration;
         }
         Object message = playingMessage();
         if (message == null) return 0L;
@@ -91,6 +94,11 @@ final class MediaControllerAgent {
             return (long) (((Number) seconds).doubleValue() * 1000.0);
         }
         return 0L;
+    }
+
+    private long playerDurationMs(Object videoPlayer) {
+        Object duration = videoPlayer == null ? null : bridge.invoke(videoPlayer, player.getDuration);
+        return duration instanceof Number ? Math.max(0L, ((Number) duration).longValue()) : 0L;
     }
 
     long positionMs() {
@@ -106,19 +114,36 @@ final class MediaControllerAgent {
 
     void pausePlayback() {
         Object c = controller();
-        if (c == null) return;
+        if (c == null || media.pauseMessage == null) return;
         Object message = playingMessage();
         if (message == null) return;
-        bridge.invoke(c, media.pauseMessage, message);
+        if (media.pauseMessage.getParameterCount() == 2) {
+            bridge.invoke(c, media.pauseMessage, message, true);
+        } else {
+            bridge.invoke(c, media.pauseMessage, message);
+        }
     }
 
     boolean play(Object message) {
         Object controller = controller();
-        return Boolean.TRUE.equals(bridge.invoke(controller, media.playMessage, message, false));
+        if (controller == null || media.playMessage == null) return false;
+        Object res = media.playMessage.getParameterCount() == 1
+                ? bridge.invoke(controller, media.playMessage, message)
+                : bridge.invoke(controller, media.playMessage, message, false);
+        return Boolean.TRUE.equals(res);
     }
 
-    void seek(Object message, float fraction) {
-        bridge.invoke(controller(), media.seekToProgress, message, fraction);
+    boolean seek(Object message, float fraction) {
+        Object controller = controller();
+        Method seek = media.seekToProgress;
+        if (controller == null || seek == null || message == null
+                || playerDurationMs(bridge.getField(controller, media.videoPlayerField)) <= 0L) {
+            return false;
+        }
+        if (seek.getReturnType() == void.class) {
+            return bridge.invokeVoid(controller, seek, message, fraction);
+        }
+        return Boolean.TRUE.equals(bridge.invoke(controller, seek, message, fraction));
     }
 
     boolean startBackgroundPlayback(
@@ -129,41 +154,29 @@ final class MediaControllerAgent {
             PlayerTransfer transfer
     ) {
         Object c = controller();
-        if (c == null) return false;
-        Object originalDelegate = bridge.getField(videoPlayer, "delegate");
-        Object originalTexture = bridge.getField(videoPlayer, "textureView");
-        Object originalSurface = bridge.getField(videoPlayer, "surfaceView");
+        if (c == null || videoPlayer == null || message == null || transfer == null) return false;
+        Object originalDelegate = host.getVideoPlayerDelegate(videoPlayer);
+        Object originalTexture = bridge.getField(videoPlayer, player.textureViewField);
+        Object originalSurface = bridge.getField(videoPlayer, player.surfaceViewField);
+        Object existingVideo = bridge.getField(c, media.videoPlayerField);
+        Object existingAudio = bridge.getField(c, media.audioPlayerField);
+        boolean wasActive = session.isActive();
+        boolean wasBackgroundActive = session.isBackgroundActive();
         boolean accepted = false;
         try {
-            session.markBackgroundActive(true);
-
-            // 1. 摘掉画面输出
-            bridge.invoke(videoPlayer, player.setDelegate, (Object) null);
-            bridge.invoke(videoPlayer, player.setSurfaceView, (Object) null);
-            bridge.invoke(videoPlayer, player.setTextureView, (Object) null);
-
-            // 2. 清理旧播放器
-            Object existingVideo = bridge.getField(c, media.videoPlayerField);
-            Object existingAudio = bridge.getField(c, media.audioPlayerField);
+            if (!host.setVideoPlayerDelegate(videoPlayer, null)) return false;
+            if (player.setSurfaceView != null && !bridge.invokeVoid(videoPlayer, player.setSurfaceView, (Object) null)) {
+                return false;
+            }
+            if (player.setTextureView != null && !bridge.invokeVoid(videoPlayer, player.setTextureView, (Object) null)) {
+                return false;
+            }
             if (existingAudio != null || (existingVideo != null && existingVideo != videoPlayer)) {
-                bridge.invoke(c, media.cleanupPlayer2, false, false);
+                cleanupPlayer(c, false, false);
             }
 
-            // 3. 断开渲染容器
-            bridge.setField(c, media.currentTextureViewField, null);
-            bridge.setField(c, media.currentAspectRatioFrameLayoutField, null);
-            bridge.setField(c, media.currentTextureViewContainerField, null);
-            bridge.setField(c, media.currentAspectRatioReadyField, false);
-            closeRoundVideoOverlay(c);
-
-            // 4. 回种进度
-            seedProgress(message, positionMs);
-
-            // 5. 走音乐音频流
-            bridge.invoke(videoPlayer, player.setStreamType, AudioManager.STREAM_MUSIC);
-
-            // 6. 注入播放器
-            if (transfer == null || !transfer.transfer(videoPlayer, message)) {
+            session.markBackgroundActive(true);
+            if (!transfer.transfer(videoPlayer, message)) {
                 logger.log("播放器转交失败，后台播放启动失败", null);
                 return false;
             }
@@ -172,19 +185,26 @@ final class MediaControllerAgent {
                 return false;
             }
             accepted = true;
+            bridge.setField(c, media.currentTextureViewField, null);
+            bridge.setField(c, media.currentAspectRatioFrameLayoutField, null);
+            bridge.setField(c, media.currentTextureViewContainerField, null);
+            bridge.setField(c, media.currentAspectRatioReadyField, false);
+            closeRoundVideoOverlay(c);
+            seedProgress(message, positionMs);
+            bridge.invoke(videoPlayer, player.setStreamType, AudioManager.STREAM_MUSIC);
             bridge.setField(c, media.isPausedField, false);
-
-            // 7. 写入播放列表
             applyPlaylist(c, playlist, message);
 
             startMusicPlayerService();
             return true;
         } finally {
             if (!accepted) {
-                session.markBackgroundActive(false);
-                bridge.invoke(videoPlayer, player.setDelegate, originalDelegate);
+                host.setVideoPlayerDelegate(videoPlayer, originalDelegate);
                 bridge.invoke(videoPlayer, player.setSurfaceView, originalSurface);
                 bridge.invoke(videoPlayer, player.setTextureView, originalTexture);
+                boolean retainedBackground = wasBackgroundActive
+                        && bridge.getField(c, media.videoPlayerField) == existingVideo;
+                session.setPlaybackState(wasActive, retainedBackground);
             }
         }
     }
@@ -192,7 +212,141 @@ final class MediaControllerAgent {
     void stopBackgroundPlayback() {
         Object c = controller();
         if (c == null) return;
-        bridge.invoke(c, media.cleanupPlayer2, true, true);
+        cleanupPlayer(c, true, true);
+    }
+
+    private void cleanupPlayer(Object controller, boolean notify, boolean stopService) {
+        if (media.cleanupPlayer2 != null) {
+            bridge.invoke(controller, media.cleanupPlayer2, notify, stopService);
+        } else if (media.cleanupPlayer4 != null) {
+            bridge.invoke(controller, media.cleanupPlayer4, notify, stopService, false, false);
+        }
+    }
+
+    boolean injectVideoPlayer(Object videoPlayer, Object message) {
+        return injectVideoPlayer(null, videoPlayer, message);
+    }
+
+    boolean injectVideoPlayer(Object viewer, Object videoPlayer, Object message) {
+        if (videoPlayer == null || message == null) return false;
+        Method viewerInject = viewer != null ? host.photo.injectToMediaController : null;
+        if (media.injectVideoPlayer == null && viewerInject == null) {
+            return manualInjectVideoPlayer(videoPlayer, message);
+        }
+        Object controller = controller();
+        if (controller == null) return false;
+
+        Object oldPlayer = bridge.getField(controller, media.videoPlayerField);
+        Object oldMessage = bridge.getField(controller, media.playingMessageField);
+        Object oldTag = bridge.getField(controller, media.playerNumField);
+        Object oldReady = bridge.getField(controller, media.playerWasReadyField);
+        Object oldPaused = bridge.getField(controller, media.isPausedField);
+        boolean invoked = media.injectVideoPlayer != null
+                ? bridge.invokeVoid(controller, media.injectVideoPlayer, videoPlayer, message)
+                : bridge.invokeVoid(viewer, viewerInject);
+        if (invoked && bridge.getField(controller, media.videoPlayerField) == videoPlayer
+                && playingMessage() == message) {
+            return true;
+        }
+
+        restoreControllerPlayer(controller, oldPlayer, oldMessage, oldTag);
+        if (oldReady != null) bridge.setField(controller, media.playerWasReadyField, oldReady);
+        if (oldPaused != null) bridge.setField(controller, media.isPausedField, oldPaused);
+        return false;
+    }
+
+    /** R8 内联 MediaController.injectVideoPlayer 时，按原流程手工接管播放器。 */
+    boolean manualInjectVideoPlayer(Object videoPlayer, Object message) {
+        Object controller = controller();
+        if (controller == null || videoPlayer == null || message == null || !host.canManualInjectVideoPlayer()) {
+            return false;
+        }
+        Object oldTag = bridge.getField(controller, media.playerNumField);
+        if (!(oldTag instanceof Number)) return false;
+        int tag = ((Number) oldTag).intValue() + 1;
+        Object delegate = createMcVideoPlayerDelegate(controller, tag, message);
+        if (delegate == null) return false;
+
+        Object oldMessage = bridge.getField(controller, media.playingMessageField);
+        Object oldPlayer = bridge.getField(controller, media.videoPlayerField);
+        Object oldDelegate = host.getVideoPlayerDelegate(videoPlayer);
+        boolean bound = false;
+        try {
+            bound = bridge.setField(controller, media.videoPlayerField, videoPlayer)
+                    && bridge.setField(controller, media.playingMessageField, message)
+                    && bridge.setField(controller, media.playerNumField, tag)
+                    && host.setVideoPlayerDelegate(videoPlayer, delegate);
+        } finally {
+            if (!bound) {
+                restoreControllerPlayer(controller, oldPlayer, oldMessage, oldTag);
+                host.setVideoPlayerDelegate(videoPlayer, oldDelegate);
+            }
+        }
+        if (!bound) return false;
+
+        markLoadingVideoForPlayer(message);
+        bridge.setField(controller, media.playerWasReadyField, false);
+        bridge.invoke(controller, media.clearPlaylist);
+        bridge.setField(controller, media.currentAspectRatioReadyField, false);
+        if (media.requestAudioFocus != null) {
+            bridge.invoke(controller, media.requestAudioFocus, message);
+        }
+        if (media.updateVolume != null) {
+            bridge.invoke(controller, media.updateVolume);
+        }
+        bridge.setField(controller, media.isPausedField, false);
+        startProgressTimer(controller, message);
+        postNotification(message, "messagePlayingDidStart", new Object[]{message, oldMessage});
+        return true;
+    }
+
+    private void restoreControllerPlayer(Object controller, Object videoPlayer, Object message, Object tag) {
+        bridge.setField(controller, media.videoPlayerField, videoPlayer);
+        bridge.setField(controller, media.playingMessageField, message);
+        if (tag != null) bridge.setField(controller, media.playerNumField, tag);
+    }
+
+    private void markLoadingVideoForPlayer(Object message) {
+        if (host.fileLoaderGetInstance == null || host.setLoadingVideoForPlayer == null) return;
+        Object accVal = bridge.getField(message, host.message.currentAccountField);
+        int account = (accVal instanceof Number) ? ((Number) accVal).intValue() : host.getSelectedAccount();
+        Object fl = bridge.invoke(null, host.fileLoaderGetInstance, account);
+        Object document = bridge.invoke(message, host.message.getDocument);
+        if (fl != null && document != null) {
+            bridge.invoke(fl, host.setLoadingVideoForPlayer, document, true);
+        }
+    }
+
+    private void startProgressTimer(Object controller, Object message) {
+        Method timer = media.startProgressTimer;
+        if (timer == null) return;
+        if (timer.getParameterCount() == 0) {
+            bridge.invoke(controller, timer);
+        } else {
+            bridge.invoke(controller, timer, message);
+        }
+    }
+
+    private Object createMcVideoPlayerDelegate(Object controller, int tag, Object message) {
+        Class<?> delegateClass = media.mcVideoPlayerDelegateClass;
+        if (delegateClass == null) return null;
+        try {
+            for (Constructor<?> ctor : delegateClass.getDeclaredConstructors()) {
+                Class<?>[] p = ctor.getParameterTypes();
+                if (p.length == 5
+                        && p[0].isInstance(controller)
+                        && p[1] == int.class
+                        && p[2].isInstance(message)
+                        && p[3] == int[].class
+                        && p[4] == boolean.class) {
+                    ctor.setAccessible(true);
+                    return ctor.newInstance(controller, tag, message, null, true);
+                }
+            }
+        } catch (Throwable t) {
+            logger.log("构造 MCVideoPlayerDelegate 失败", t);
+        }
+        return null;
     }
 
     void seedProgress(Object message, long positionMs) {
@@ -337,21 +491,25 @@ final class MediaControllerAgent {
     void postPlayStateChanged() {
         Object message = playingMessage();
         if (message == null) return;
+        Object idVal = bridge.invoke(message, host.message.getId);
+        if (!(idVal instanceof Number)) return;
+        int id = ((Number) idVal).intValue();
+        postNotification(message, "messagePlayingPlayStateChanged", new Object[]{id});
+    }
+
+    private void postNotification(Object message, String eventFieldName, Object[] args) {
+        if (message == null) return;
         Object accountVal = bridge.getField(message, host.message.currentAccountField);
         if (!(accountVal instanceof Number)) return;
         int account = ((Number) accountVal).intValue();
 
-        Object idVal = bridge.invoke(message, host.message.getId);
-        if (!(idVal instanceof Number)) return;
-        int id = ((Number) idVal).intValue();
-
         Class<?> nc = bridge.loadClass("org.telegram.messenger.NotificationCenter");
         Object instance = bridge.invokeStatic(nc, "getInstance", account);
         if (instance == null) return;
-        Object eventVal = bridge.getStaticField(nc, "messagePlayingPlayStateChanged");
+        Object eventVal = bridge.getStaticField(nc, eventFieldName);
         if (!(eventVal instanceof Number)) return;
         int event = ((Number) eventVal).intValue();
 
-        bridge.invokeNamed(instance, "postNotificationName", event, new Object[]{id});
+        bridge.invokeNamed(instance, "postNotificationName", event, args);
     }
 }

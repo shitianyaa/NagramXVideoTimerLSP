@@ -171,30 +171,82 @@ final class NotificationDresser {
             if (sessionField == null) return;
             Object mediaSession = host.bridge.getField(service, sessionField);
             if (mediaSession == null) return;
-            java.lang.reflect.Method getController = host.bridge.findMethod(mediaSession.getClass(), "getController", 0);
-            Object controller = (getController != null) ? host.bridge.invoke(mediaSession, getController) : null;
-            Object oldMeta = (controller != null) ? host.bridge.invokeNamed(controller, "getMetadata") : null;
-
-            Class<?> metaBuilderClass = host.bridge.loadClass("android.support.v4.media.MediaMetadataCompat$Builder");
-            if (metaBuilderClass == null) {
-                metaBuilderClass = host.bridge.loadClass("android.media.MediaMetadata$Builder");
+            if (updateCompatMetadata(host.bridge, mediaSession, title, author)) {
+                return;
             }
-            if (metaBuilderClass == null) return;
-            Object builder = (oldMeta != null)
-                    ? host.bridge.newInstance(metaBuilderClass, oldMeta)
-                    : host.bridge.newInstance(metaBuilderClass);
-            if (builder == null) return;
-
-            host.bridge.invokeNamed(builder, "putString", "android.media.metadata.TITLE", title);
-            if (author != null) {
-                host.bridge.invokeNamed(builder, "putString", "android.media.metadata.ARTIST", author);
-                host.bridge.invokeNamed(builder, "putString", "android.media.metadata.ALBUM_ARTIST", author);
-            }
-            Object newMeta = host.bridge.invokeNamed(builder, "build");
-            if (newMeta != null) {
-                host.bridge.invokeNamed(mediaSession, "setMetadata", newMeta);
-            }
+            updatePlatformMetadata(host.bridge, mediaSession, title, author);
         } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean updateCompatMetadata(HostBridge bridge, Object mediaSession, String title, String author) {
+        java.lang.reflect.Method setMeta = bridge.findMethod(mediaSession.getClass(), "setMetadata", 1);
+        Class<?> metaBuilderClass = bridge.loadClass("android.support.v4.media.MediaMetadataCompat$Builder");
+        if (setMeta == null || metaBuilderClass == null
+                || bridge.findMethod(metaBuilderClass, "build", 0) == null) {
+            return false;
+        }
+        java.lang.reflect.Method getController = bridge.findMethod(mediaSession.getClass(), "getController", 0);
+        Object controller = (getController != null) ? bridge.invoke(mediaSession, getController) : null;
+        Object oldMeta = (controller != null) ? bridge.invokeNamed(controller, "getMetadata") : null;
+        Object builder = (oldMeta != null)
+                ? bridge.newInstance(metaBuilderClass, oldMeta)
+                : bridge.newInstance(metaBuilderClass);
+        if (builder == null) return false;
+
+        bridge.invokeNamed(builder, "putString", "android.media.metadata.TITLE", title);
+        if (author != null) {
+            bridge.invokeNamed(builder, "putString", "android.media.metadata.ARTIST", author);
+            bridge.invokeNamed(builder, "putString", "android.media.metadata.ALBUM_ARTIST", author);
+        }
+        Object newMeta = bridge.invokeNamed(builder, "build");
+        if (newMeta == null) return false;
+        bridge.invoke(mediaSession, setMeta, newMeta);
+        return true;
+    }
+
+    private static void updatePlatformMetadata(HostBridge bridge, Object mediaSession, String title, String author) {
+        android.media.session.MediaSession platform = extractPlatformMediaSession(bridge, mediaSession);
+        if (platform == null) return;
+        android.media.MediaMetadata existing = null;
+        try {
+            existing = platform.getController().getMetadata();
+        } catch (Throwable ignored) {
+        }
+        android.media.MediaMetadata.Builder builder = (existing != null)
+                ? new android.media.MediaMetadata.Builder(existing)
+                : new android.media.MediaMetadata.Builder();
+        builder.putString(android.media.MediaMetadata.METADATA_KEY_TITLE, title);
+        if (author != null) {
+            builder.putString(android.media.MediaMetadata.METADATA_KEY_ARTIST, author);
+            builder.putString(android.media.MediaMetadata.METADATA_KEY_ALBUM_ARTIST, author);
+        }
+        platform.setMetadata(builder.build());
+    }
+
+    static android.media.session.MediaSession extractPlatformMediaSession(HostBridge bridge, Object mediaSession) {
+        if (mediaSession == null) return null;
+        if (mediaSession instanceof android.media.session.MediaSession) {
+            return (android.media.session.MediaSession) mediaSession;
+        }
+        if (bridge == null) return null;
+        Object impl = bridge.getField(mediaSession, "impl");
+        Object candidate = (impl != null) ? bridge.getField(impl, "platformSession") : null;
+        return (candidate instanceof android.media.session.MediaSession)
+                ? (android.media.session.MediaSession) candidate : null;
+    }
+
+    static void applySessionActivity(HostProfile host, Object mediaSession, PendingIntent jump) {
+        if (host == null || mediaSession == null || jump == null) return;
+        java.lang.reflect.Method compatMethod = host.bridge.findMethod(
+                mediaSession.getClass(), "setSessionActivity", PendingIntent.class);
+        if (compatMethod != null) {
+            host.bridge.invoke(mediaSession, compatMethod, jump);
+            return;
+        }
+        android.media.session.MediaSession platform = extractPlatformMediaSession(host.bridge, mediaSession);
+        if (platform != null) {
+            platform.setSessionActivity(jump);
         }
     }
 
@@ -260,8 +312,6 @@ final class NotificationDresser {
     static void bindMediaSessionActivity(HostProfile host, Object service, PendingIntent jump) {
         if (host == null || service == null || jump == null) return;
         Object mediaSession = host.bridge.getField(service, "mediaSession");
-        if (mediaSession != null) {
-            host.bridge.invokeNamed(mediaSession, "setSessionActivity", jump);
-        }
+        applySessionActivity(host, mediaSession, jump);
     }
 }

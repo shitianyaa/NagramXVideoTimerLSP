@@ -59,15 +59,20 @@ final class ListenVideoAgent {
         nativeActive = bridge.findMethod(controller, "isVideoBackgroundPlayback", 0);
         getSpeed = bridge.findMethod(controller, "getPlaybackSpeed", 1,
                 m -> m.getParameterTypes()[0] == boolean.class && m.getReturnType() == float.class);
-        setSpeed = bridge.findMethod(controller, "setPlaybackSpeed", 2, m ->
-                m.getParameterTypes()[1] == float.class &&
-                        m.getParameterTypes()[0] == boolean.class);
+        setSpeed = bridge.findMethod(controller, "setPlaybackSpeed", 2, m -> {
+            Class<?>[] p = m.getParameterTypes();
+            return (p[0] == boolean.class && p[1] == float.class)
+                    || (p[0] == float.class && p[1] == boolean.class);
+        });
     }
 
-    View addMenuItem(Object viewer, Activity activity, Object menu, Method addSubItem) {
+    View addMenuItem(Object viewer, Activity activity, Object menu) {
         String label = strings.get(activity, "ListenVideo");
-        Object item = bridge.invoke(menu, addSubItem, MENU_ID, 0, label);
-        if (!(item instanceof View)) return null;
+        Object item = bridge.invoke(menu, host.photo.addVideoMenuItem, MENU_ID, 0, label);
+        if (!(item instanceof View)) {
+            logger.log("PhotoViewer 听视频菜单添加失败", null);
+            return null;
+        }
         View view = (View) item;
         HostListenControls.applyMenuIcon(bridge, view, label,
                 ListenVideoIcons.listen(activity, 0xFFFAFAFA),
@@ -92,8 +97,7 @@ final class ListenVideoAgent {
             session.markBackgroundActive(true);
             if (Boolean.FALSE.equals(playing)) media.pausePlayback();
         } else {
-            photo.preservePlayerOnClose(viewer, shared);
-            if (!session.isBackgroundActive() || !sameMessage(target, media.playingMessage()) ||
+            if (!photo.preservePlayerOnClose(viewer, shared) || !sameMessage(target, media.playingMessage()) ||
                     host.playerOf(viewer) != null) return false;
         }
         sharedMedia.clear();
@@ -334,9 +338,13 @@ final class ListenVideoAgent {
         return media.isPaused();
     }
 
+    boolean isDownloading() {
+        return media.isDownloading();
+    }
+
     void toggle() {
         Object current = current();
-        if (current == null) return;
+        if (current == null || isDownloading()) return;
         if (paused()) media.play(current);
         else media.pausePlayback();
     }
@@ -344,9 +352,8 @@ final class ListenVideoAgent {
     long position() { return media.positionMs(); }
     long duration() { return media.durationMs(); }
 
-    void seek(int progress) {
-        Object current = current();
-        if (current != null) media.seek(current, progress / 1000f);
+    boolean seek(Object message, float fraction) {
+        return sameMessage(message, current()) && !isDownloading() && media.seek(message, fraction);
     }
 
     boolean canSetSpeed() { return getSpeed != null && setSpeed != null; }
@@ -357,8 +364,12 @@ final class ListenVideoAgent {
     }
 
     void setSpeed(float speed) {
-        if (current() == null) return;
-        bridge.invoke(media.controller(), setSpeed, false, speed);
+        if (current() == null || setSpeed == null) return;
+        if (setSpeed.getParameterTypes()[0] == float.class) {
+            bridge.invoke(media.controller(), setSpeed, speed, false);
+        } else {
+            bridge.invoke(media.controller(), setSpeed, false, speed);
+        }
     }
 
     String timerStatus(Context context) {
@@ -406,8 +417,9 @@ final class ListenVideoAgent {
         });
     }
 
-    void watch(Runnable onOpened) {
-        Object current = current();
-        if (current != null) playerUi.openInFullscreen(current, onOpened);
+    void watch(Consumer<Boolean> onFinished) {
+        if (!playerUi.openInFullscreen(current(), onFinished)) {
+            onFinished.accept(false);
+        }
     }
 }

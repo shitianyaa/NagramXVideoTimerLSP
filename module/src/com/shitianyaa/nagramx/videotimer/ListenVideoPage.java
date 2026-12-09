@@ -3,7 +3,6 @@ package com.shitianyaa.nagramx.videotimer;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
-import android.content.res.ColorStateList;
 import android.graphics.drawable.Drawable;
 import android.os.Handler;
 import android.os.Looper;
@@ -28,6 +27,8 @@ final class ListenVideoPage {
     private static final long PLAYING_UPDATE_MS = 80L;
     private static final long PAUSED_UPDATE_MS = 350L;
     private static final long SEEK_LOCK_MS = 650L;
+    private static final long SEEK_TOLERANCE_MS = 250L;
+    private static final int CONTROL_SIZE_DP = 48;
 
     private final Activity activity;
     private final ListenVideoAgent player;
@@ -67,7 +68,7 @@ final class ListenVideoPage {
     private Object displayed;
     private Object seeking;
     private Object seekLockMessage;
-    private float seekLockFraction;
+    private long seekLockPositionMs;
     private long seekLockUntilMs;
     private float displayedSpeed = Float.NaN;
     private Boolean displayedPaused;
@@ -75,6 +76,7 @@ final class ListenVideoPage {
     private Boolean displayedCanNext;
     private String displayedTimer;
     private boolean opened;
+    private boolean openingVideo;
 
     ListenVideoPage(Activity activity, ListenVideoAgent player, HostProfile host, HostTheme theme,
                     HostStrings strings, HostBridge.Logger logger) {
@@ -97,7 +99,7 @@ final class ListenVideoPage {
         hostControls = new HostListenControls(activity, host, theme, strings, primary, accent);
 
         Class<?> sheetClass = bridge.loadClass("org.telegram.ui.ActionBar.BottomSheet");
-        Object sheet = bridge.newInstance(sheetClass, (Context) activity, false, null);
+        Object sheet = VideoSleepTimerSheet.newBottomSheet(bridge, sheetClass, activity, false, null);
         if (!(sheet instanceof Dialog)) throw new IllegalStateException("Host BottomSheet unavailable");
         dialog = (Dialog) sheet;
         bridge.invokeNamed(dialog, "setApplyTopPadding", false);
@@ -167,6 +169,9 @@ final class ListenVideoPage {
 
         header = new FrameLayout(activity);
         Object actionBar = bridge.newInstance("org.telegram.ui.ActionBar.ActionBar", (Context) activity);
+        if (actionBar == null) {
+            actionBar = bridge.newInstance("org.telegram.ui.ActionBar.ActionBar", (Context) activity, (Object) null);
+        }
         if (!(actionBar instanceof View)) throw new IllegalStateException("Host ActionBar unavailable");
         bridge.invokeNamed(actionBar, "setOccupyStatusBar", false);
         bridge.invokeNamed(actionBar, "setCastShadows", false);
@@ -275,17 +280,24 @@ final class ListenVideoPage {
         FrameLayout seekWrap = new FrameLayout(activity) {
             @Override
             public boolean dispatchTouchEvent(MotionEvent event) {
+                int action = event.getActionMasked();
                 ViewParent parent = getParent();
-                if (parent != null) {
-                    int action = event.getActionMasked();
-                    if (action == MotionEvent.ACTION_DOWN) {
-                        // Lock horizontal seekbar scrubbing so downward thumb drift does not dismiss the sheet.
+                if (action == MotionEvent.ACTION_DOWN) {
+                    // Older host delegates do not report both press and release.
+                    onSeekPressed(true);
+                    if (parent != null) {
                         parent.requestDisallowInterceptTouchEvent(true);
-                    } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    }
+                }
+                boolean handled = super.dispatchTouchEvent(event);
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
+                        || (action == MotionEvent.ACTION_DOWN && !handled)) {
+                    onSeekPressed(false);
+                    if (parent != null) {
                         parent.requestDisallowInterceptTouchEvent(false);
                     }
                 }
-                return super.dispatchTouchEvent(event);
+                return handled;
             }
         };
         seekWrap.addView(progress, new FrameLayout.LayoutParams(-1, dp(40)));
@@ -293,8 +305,9 @@ final class ListenVideoPage {
 
         LinearLayout times = new LinearLayout(activity);
         times.setPadding(dp(16), 0, dp(16), 0);
-        elapsed = text("0:00", 13, secondary);
-        total = text("0:00", 13, secondary);
+        int timeColor = theme.color("player_time", secondary);
+        elapsed = text("0:00", 13, timeColor);
+        total = text("0:00", 13, timeColor);
         total.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         times.addView(elapsed, new LinearLayout.LayoutParams(0, -2, 1));
         times.addView(total, new LinearLayout.LayoutParams(0, -2, 1));
@@ -302,26 +315,19 @@ final class ListenVideoPage {
 
         buttons = new LinearLayout(activity);
         buttons.setGravity(Gravity.CENTER);
-        View speed = hostControls.speed(player);
-        buttons.addView(speed, new LinearLayout.LayoutParams(0, dp(56), 1));
+        addControl(hostControls.speed(player));
         previous = hostControls.skip(false, () -> skip(false));
-        buttons.addView(previous, new LinearLayout.LayoutParams(0, dp(56), 1));
-        play = icon("play_mini_video", 0, strings.get(activity, "ListenVideoPlay"), primary);
-        if (playIcon != null) play.setImageDrawable(playIcon);
-        play.setBackground(theme.rippleTransparent(activity, 28, theme.alpha(primary, 24)));
-        play.setOnClickListener(view -> {
-            HostTheme.tapHaptic(view);
-            bounceView(view);
-            player.toggle();
-        });
-        buttons.addView(play, new LinearLayout.LayoutParams(0, dp(56), 1));
+        addControl(previous);
+        play = hostControls.playButton(playIcon, player::toggle);
+        addControl(play);
         next = hostControls.skip(true, () -> skip(true));
-        buttons.addView(next, new LinearLayout.LayoutParams(0, dp(56), 1));
-        View queue = hostControls.action("msg_list", "VideoPlaylist", this::showQueue);
-        buttons.addView(queue, new LinearLayout.LayoutParams(0, dp(56), 1));
+        addControl(next);
+        addControl(hostControls.action("msg_list", "VideoPlaylist", this::showQueue));
         controls.addView(buttons, new LinearLayout.LayoutParams(-1, dp(landscape ? 58 : 64)));
         body.addView(controls);
-        bridge.invokeNamed(dialog, "setCustomView", body);
+        if (!VideoSleepTimerSheet.attachBottomSheetContent(bridge, dialog, body)) {
+            throw new IllegalStateException("Host setCustomView unavailable");
+        }
     }
 
     void show(Runnable closeSource) {
@@ -366,15 +372,28 @@ final class ListenVideoPage {
     boolean isShowing() { return dialog.isShowing(); }
 
     private void watch() {
-        player.watch(() -> {
-            bridge.invokeNamed(dialog, "skipDismissAnimation");
-            dialog.dismiss();
+        if (openingVideo) {
+            return;
+        }
+        openingVideo = true;
+        player.watch(success -> {
+            openingVideo = false;
+            if (!dialog.isShowing()) {
+                return;
+            }
+            if (success) {
+                bridge.invokeNamed(dialog, "skipDismissAnimation");
+                dialog.dismiss();
+            } else {
+                Toast.makeText(activity, strings.get(activity, "VideoWatchOpenFailed"), Toast.LENGTH_SHORT).show();
+                refresh();
+            }
         });
     }
 
     private void refresh() {
         main.removeCallbacks(update);
-        if (!dialog.isShowing()) return;
+        if (!dialog.isShowing() || openingVideo) return;
         Object message = player.current();
         if (message == null) {
             dialog.dismiss();
@@ -393,11 +412,17 @@ final class ListenVideoPage {
         }
         long duration = player.duration();
         long position = player.position();
-        progress.setEnabled(duration > 0);
-        if (seeking == null) {
-            float fraction = resolveSeekAwareFraction(message, duration, position);
+        boolean downloading = player.isDownloading();
+        if (downloading) {
+            seekLockMessage = null;
+        }
+        progress.setEnabled(duration > 0 && !downloading);
+        play.setEnabled(!downloading);
+        play.setAlpha(downloading ? 0.32f : 1f);
+        if (!player.sameMessage(seeking, message)) {
+            long shownMs = resolveSeekAwarePosition(message, duration, position);
+            float fraction = duration > 0L ? Math.min(1f, (float) shownMs / duration) : 0f;
             hostControls.updateProgress(progress, fraction, animateTrack);
-            long shownMs = seekLockMessage != null ? Math.round(duration * fraction) : position;
             elapsed.setText(time(shownMs));
         }
         total.setText(time(duration));
@@ -431,20 +456,17 @@ final class ListenVideoPage {
             updateSkipAlpha(next, canNext, displayedCanNext != null);
             displayedCanNext = canNext;
         }
-        main.postDelayed(update, (!paused && duration > 0) ? PLAYING_UPDATE_MS : PAUSED_UPDATE_MS);
+        main.postDelayed(update, (!paused && !downloading && duration > 0) ? PLAYING_UPDATE_MS : PAUSED_UPDATE_MS);
     }
 
-    private float resolveSeekAwareFraction(Object message, long duration, long position) {
-        float actual = duration <= 0L ? 0f : Math.max(0f, Math.min(1f, (float) position / duration));
-        if (seekLockMessage != null) {
-            if (!player.sameMessage(seekLockMessage, message) || SystemClock.elapsedRealtime() >= seekLockUntilMs
-                    || Math.abs(actual - seekLockFraction) < 0.025f) {
-                seekLockMessage = null;
-            } else {
-                return seekLockFraction;
-            }
+    private long resolveSeekAwarePosition(Object message, long duration, long position) {
+        if (duration > 0L && player.sameMessage(seekLockMessage, message)
+                && SystemClock.elapsedRealtime() < seekLockUntilMs
+                && Math.abs(position - seekLockPositionMs) > SEEK_TOLERANCE_MS) {
+            return seekLockPositionMs;
         }
-        return actual;
+        seekLockMessage = null;
+        return position;
     }
 
     private void updateTrackTitle(String nextTitle, boolean animated) {
@@ -536,25 +558,9 @@ final class ListenVideoPage {
         }
     }
 
-    private void bounceView(View view) {
-        view.animate().cancel();
-        view.animate()
-                .scaleX(0.90f)
-                .scaleY(0.90f)
-                .setDuration(75L)
-                .withEndAction(() -> view.animate()
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .setDuration(150L)
-                        .setInterpolator(HostTheme.easeOutQuint())
-                        .start())
-                .start();
-    }
-
     private void cancelRunningAnimations() {
         title.animate().cancel();
         cover.animate().cancel();
-        play.animate().cancel();
         timerRemaining.animate().cancel();
         previous.animate().cancel();
         next.animate().cancel();
@@ -571,32 +577,52 @@ final class ListenVideoPage {
     }
 
     void onSeekPressed(boolean pressed) {
-        seeking = pressed ? player.current() : null;
-    }
-
-    void onSeekDrag(boolean finished, float fraction) {
-        if (player.duration() <= 0 || !Float.isFinite(fraction)) return;
-        float bounded = Math.max(0f, Math.min(1f, fraction));
-        elapsed.setText(time((long) (player.duration() * bounded)));
-        if (finished && (seeking == null || player.sameMessage(seeking, player.current()))) {
-            seekLockMessage = player.current();
-            seekLockFraction = bounded;
-            seekLockUntilMs = SystemClock.elapsedRealtime() + SEEK_LOCK_MS;
-            HostTheme.tickHaptic(progress);
-            hostControls.updateProgress(progress, bounded, false);
-            player.seek(Math.round(1000f * bounded));
+        if (pressed && seeking == null) {
+            seeking = player.current();
+        } else if (!pressed && seeking != null) {
+            seeking = null;
+            requestRefresh();
         }
     }
 
-    private ImageView icon(String resource, int fallback, String label, int tint) {
-        ImageView button = new ImageView(activity);
-        int id = resource == null ? 0 : activity.getResources().getIdentifier(resource, "drawable", activity.getPackageName());
-        button.setImageResource(id == 0 ? fallback : id);
-        button.setImageTintList(ColorStateList.valueOf(tint));
-        button.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        button.setContentDescription(label);
-        button.setBackground(theme.rippleTransparent(activity, 28, theme.alpha(accent, 35)));
-        return button;
+    void onSeekDrag(boolean finished, float fraction) {
+        if (finished) {
+            requestRefresh();
+        }
+        Object message = player.current();
+        if (openingVideo || message == null || player.isDownloading() || !Float.isFinite(fraction)
+                || (seeking != null && !player.sameMessage(seeking, message))) {
+            return;
+        }
+        long duration = player.duration();
+        if (duration <= 0L) return;
+        float bounded = Math.max(0f, Math.min(1f, fraction));
+        long targetMs = Math.round(duration * (double) bounded);
+        if (!finished) {
+            elapsed.setText(time(targetMs));
+            return;
+        }
+        seekLockMessage = null;
+        if (!player.seek(message, bounded)) {
+            Toast.makeText(activity, strings.get(activity, "ListenVideoSeekFailed"), Toast.LENGTH_SHORT).show();
+            return;
+        }
+        seekLockMessage = message;
+        seekLockPositionMs = targetMs;
+        seekLockUntilMs = SystemClock.elapsedRealtime() + SEEK_LOCK_MS;
+        HostTheme.tickHaptic(progress);
+    }
+
+    private void requestRefresh() {
+        main.removeCallbacks(update);
+        main.post(update);
+    }
+
+    private void addControl(View control) {
+        FrameLayout slot = new FrameLayout(activity);
+        int size = dp(CONTROL_SIZE_DP);
+        slot.addView(control, new FrameLayout.LayoutParams(size, size, Gravity.CENTER));
+        buttons.addView(slot, new LinearLayout.LayoutParams(0, -1, 1));
     }
 
     private TextView text(String value, int size, int color) {

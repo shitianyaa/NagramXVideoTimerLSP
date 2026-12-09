@@ -58,7 +58,7 @@ final class VideoPlaylistSheet {
     void show(Activity activity, ListenVideoAgent player) {
         try {
             Class<?> type = bridge.loadClass("org.telegram.ui.ActionBar.BottomSheet");
-            Object object = bridge.newInstance(type, (Context) activity, false, null);
+            Object object = VideoSleepTimerSheet.newBottomSheet(bridge, type, activity, false, null);
             if (!(object instanceof Dialog)) throw new IllegalStateException("Host BottomSheet unavailable");
             Dialog sheet = (Dialog) object;
             bridge.invokeNamed(sheet, "setCanDismissWithSwipe", true);
@@ -81,8 +81,9 @@ final class VideoPlaylistSheet {
             content.addView(viewport.scroll, new LinearLayout.LayoutParams(-1, maxHeight));
             viewport.updateQueue();
             sheet.setOnDismissListener(dialog -> viewport.clear());
-            if (bridge.findMethod(type, "setCustomView", 1) == null) throw new IllegalStateException("Host setCustomView unavailable");
-            bridge.invokeNamed(sheet, "setCustomView", content);
+            if (!VideoSleepTimerSheet.attachBottomSheetContent(bridge, sheet, content)) {
+                throw new IllegalStateException("Host setCustomView unavailable");
+            }
             bridge.invokeNamed(sheet, "fixNavigationBar");
             sheet.show();
             if (player.isLoadingMedia()) viewport.loadNext();
@@ -395,13 +396,18 @@ final class VideoPlaylistSheet {
         }
         String size = cover ? "640_360" : "96_64";
         if (!cover) bridge.invokeNamed(thumbnail, "setImageDrawable", (Object) null);
-        bridge.invokeNamed(thumbnail, "setImage", location, size, null, 0, message);
+        java.lang.reflect.Method fullSetImage = bridge.findMethod(thumbnail.getClass(), "setImage", 8);
+        if (fullSetImage != null) {
+            bridge.invoke(thumbnail, fullSetImage, location, size, null, null, null, null, 0, message);
+        } else {
+            bridge.invokeNamed(thumbnail, "setImage", location, size, null, 0, message);
+        }
     }
 
     private Object thumbnailLocation(Object message, boolean cover) {
         Object document = bridge.invoke(message, host.message.getDocument);
         Object thumbs = bridge.getField(document, "thumbs");
-        Object thumb = bridge.invokeStatic(host.fileLoaderClass, "getClosestPhotoSizeWithSize", thumbs, cover ? 640 : 160);
+        Object thumb = bridge.invokeStaticAdaptive(host.fileLoaderClass, "getClosestPhotoSizeWithSize", thumbs, cover ? 640 : 160);
         return bridge.invokeStatic(bridge.loadClass("org.telegram.messenger.ImageLocation"),
                 "getForDocument", thumb, document);
     }

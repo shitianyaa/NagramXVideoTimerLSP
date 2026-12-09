@@ -43,6 +43,7 @@ public final class TestMain {
         HookRegressionTest.run();
         AudioSleepTimerTest.run();
         AudioTimerHostTest.run();
+        NagramAliasTest.run();
 
         System.out.println();
         if (failed == 0) {

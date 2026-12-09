@@ -88,20 +88,15 @@ final class VideoSleepTimerSheet {
     boolean show(Activity activity, TimerState state, OnPickListener onPick, OnCancelListener onCancel) {
         if (bottomSheetClass == null) return false;
         try {
-            Object sheetObj = bridge.newInstance(bottomSheetClass, (Context) activity, false, null);
-            if (sheetObj == null) {
-                sheetObj = bridge.newInstance(bottomSheetClass, (Context) activity, false);
-            }
+            Object sheetObj = newBottomSheet(bridge, bottomSheetClass, activity, false, null);
             if (!(sheetObj instanceof Dialog)) return false;
             Dialog sheet = (Dialog) sheetObj;
 
-            Method setCustomView = bridge.findMethod(bottomSheetClass, "setCustomView", 1);
-            if (setCustomView == null) {
-                logger.log("BottomSheet.setCustomView 不可用，放弃自定义面板", null);
+            View content = buildContent(activity, state, sheet, onPick, onCancel);
+            if (!attachBottomSheetContent(bridge, sheet, content)) {
+                logger.log("BottomSheet.setCustomView / customView 不可用，放弃自定义面板", null);
                 return false;
             }
-            View content = buildContent(activity, state, sheet, onPick, onCancel);
-            bridge.invoke(sheet, setCustomView, content);
             bridge.invokeNamed(sheet, "fixNavigationBar");
             sheet.show();
             currentSheet = new WeakReference<>(sheet);
@@ -110,6 +105,37 @@ final class VideoSleepTimerSheet {
             logger.log("弹出定时面板失败", t);
             return false;
         }
+    }
+
+    static Object newBottomSheet(HostBridge bridge, Class<?> bottomSheetClass, Context context,
+                                 boolean needFocus, Object resourcesProvider) {
+        if (bridge == null || bottomSheetClass == null || context == null) return null;
+        Object sheetObj = bridge.newInstance(bottomSheetClass, context, needFocus, resourcesProvider);
+        if (sheetObj == null) {
+            sheetObj = bridge.newInstanceAdaptive(bottomSheetClass, context, resourcesProvider, needFocus, false);
+        }
+        if (sheetObj == null && resourcesProvider == null) {
+            sheetObj = bridge.newInstance(bottomSheetClass, context, needFocus);
+        }
+        return sheetObj;
+    }
+
+    static boolean attachBottomSheetContent(HostBridge bridge, Object sheet, View content) {
+        if (bridge == null || sheet == null || content == null) return false;
+        Method setCustomView = bridge.findMethod(sheet.getClass(), "setCustomView", 1);
+        if (setCustomView != null) {
+            bridge.invoke(sheet, setCustomView, content);
+            return true;
+        }
+        ViewGroup group;
+        if (content instanceof ViewGroup) {
+            group = (ViewGroup) content;
+        } else {
+            FrameLayout wrapper = new FrameLayout(content.getContext());
+            wrapper.addView(content);
+            group = wrapper;
+        }
+        return bridge.setField(sheet, "customView", group);
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -358,7 +384,7 @@ final class VideoSleepTimerSheet {
             int h = Math.max(0, Math.min(23, initialMinutes / 60));
             int m = Math.max(0, Math.min(59, initialMinutes % 60));
             hours = createPicker(context, 23, h, accent, itemCount, val -> strings.format(context, "VideoSleepTimerDurationHours", val));
-            minutes = createPicker(context, 59, m, accent, itemCount, val -> strings.minutes(context, val));
+            minutes = createPicker(context, 59, m, accent, itemCount, strings::minutes);
             if (isUsable()) {
                 syncMinuteRange(bridge, hours, minutes);
                 installChangeListeners();
@@ -409,9 +435,10 @@ final class VideoSleepTimerSheet {
             try {
                 Object listener = Proxy.newProxyInstance(listenerType.getClassLoader(), new Class<?>[]{listenerType},
                         (proxy, method, args) -> {
-                            if (method.getReturnType() == void.class && method.getParameterCount() == 3
-                                    && method.getParameterTypes()[1] == int.class
-                                    && method.getParameterTypes()[2] == int.class) {
+                            Class<?>[] p = method.getParameterTypes();
+                            boolean match3 = p.length == 3 && p[1] == int.class && p[2] == int.class;
+                            boolean match2 = p.length == 2 && !p[0].isPrimitive() && p[1] == int.class;
+                            if (method.getReturnType() == void.class && (match3 || match2)) {
                                 if (isHours) {
                                     syncMinuteRange(bridge, hours, minutes);
                                 }
@@ -435,7 +462,10 @@ final class VideoSleepTimerSheet {
         @SuppressLint("ClickableViewAccessibility")
         private View createPicker(Context context, int max, int value, int accent, int itemCount, FormatterFunction format) {
             if (numberPickerClass == null) return null;
-            Object pickerObj = bridge.newInstance(numberPickerClass, context, 20, null);
+            Object pickerObj = bridge.newInstanceAdaptive(numberPickerClass, context, 20, null);
+            if (pickerObj == null) {
+                pickerObj = bridge.newInstanceAdaptive(numberPickerClass, context, null);
+            }
             if (pickerObj == null) {
                 pickerObj = bridge.newInstance(numberPickerClass, context, 20);
             }
