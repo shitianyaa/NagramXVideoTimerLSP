@@ -258,13 +258,14 @@ final class HostBridge {
         });
     }
 
-    /** DexKit provides the declaring class and actual parameter types, not a logical alias. */
-    Method findDeclaredMethod(Class<?> owner, String name, List<String> paramTypeNames) {
+    /** DexKit binds a complete DEX prototype, including the return type of bridge methods. */
+    Method findDeclaredMethod(Class<?> owner, String name, List<String> paramTypeNames, String returnType) {
         if (owner == null) return null;
         try {
             Method found = null;
             for (Method method : owner.getDeclaredMethods()) {
-                if (!method.getName().equals(name) || !matchesTypes(method.getParameterTypes(), paramTypeNames)) continue;
+                if (!method.getName().equals(name) || !method.getReturnType().getName().equals(returnType)
+                        || !matchesTypes(method.getParameterTypes(), paramTypeNames)) continue;
                 if (found != null) {
                     logger.log("DexKit 方法描述不唯一：" + owner.getName() + "." + name + paramTypeNames, null);
                     return null;

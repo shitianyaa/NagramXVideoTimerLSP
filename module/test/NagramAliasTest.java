@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.view.View;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -376,6 +377,18 @@ final class NagramAliasTest {
         }
     }
 
+    static NagramDexProfile.MethodSpec methodSpec(Class<?> type, String name, List<String> params) {
+        for (Method method : type.getDeclaredMethods()) {
+            if (!name.equals(method.getName())) continue;
+            List<String> actual = new ArrayList<>();
+            for (Class<?> parameter : method.getParameterTypes()) actual.add(parameter.getName());
+            if (params.equals(actual) && !method.isBridge()) {
+                return new NagramDexProfile.MethodSpec(type.getName(), name, params, method.getReturnType().getName());
+            }
+        }
+        throw new AssertionError("Missing fixture: " + type.getName() + "." + name + params);
+    }
+
     private static NagramDexProfile buildSampleProfile() {
         Map<String, String> cls = new HashMap<>();
         for (String key : NagramDexProfile.CORE_CLASS_KEYS) {
@@ -409,101 +422,66 @@ final class NagramAliasTest {
 
         Map<String, NagramDexProfile.MethodSpec> meth = new HashMap<>();
         for (String key : NagramDexProfile.CORE_METHOD_KEYS) {
-            meth.put(key, new NagramDexProfile.MethodSpec(
-                    FakeMessageObject.class.getName(), "xGetId", Collections.emptyList()));
+            meth.put(key, methodSpec(FakeMessageObject.class, "xGetId", Collections.emptyList()));
         }
-        meth.put("fl.loadFile4", new NagramDexProfile.MethodSpec(
-                FakeFileLoader.class.getName(), "p4",
+        meth.put("fl.loadFile4", methodSpec(FakeFileLoader.class, "p4",
                 Arrays.asList("java.lang.String", "int", "int", "int")));
-        meth.put("fl.loadFile5", new NagramDexProfile.MethodSpec(
-                FakeFileLoader.class.getName(), "o5",
+        meth.put("fl.loadFile5", methodSpec(FakeFileLoader.class, "o5",
                 Arrays.asList("java.lang.String", "int", "int", "int", "java.lang.String")));
-        meth.put("fl.getInstance", new NagramDexProfile.MethodSpec(
-                FakeFileLoader.class.getName(), "xGetInst", Collections.singletonList("int")));
-        meth.put("fl.setLoadingVideoForPlayer", new NagramDexProfile.MethodSpec(
-                FakeFileLoader.class.getName(), "xSetLoading",
+        meth.put("fl.getInstance", methodSpec(FakeFileLoader.class, "xGetInst", Collections.singletonList("int")));
+        meth.put("fl.setLoadingVideoForPlayer", methodSpec(FakeFileLoader.class, "xSetLoading",
                 Arrays.asList(Document.class.getName(), "boolean")));
-        meth.put("fl.getClosestPhotoSizeWithSize", new NagramDexProfile.MethodSpec(
-                FakeFileLoader.class.getName(), "xClosest",
+        meth.put("fl.getClosestPhotoSizeWithSize", methodSpec(FakeFileLoader.class, "xClosest",
                 Arrays.asList("int", ArrayList.class.getName())));
 
-        meth.put("pv.openPhoto", new NagramDexProfile.MethodSpec(
-                FakePhotoViewer.class.getName(), "X1",
+        meth.put("pv.openPhoto", methodSpec(FakePhotoViewer.class, "X1",
                 Arrays.asList(FakeMessageObject.class.getName(), FakeChatActivity.class.getName(),
                         "long", "long", "long", Object.class.getName())));
-        meth.put("pv.openPhotoList", new NagramDexProfile.MethodSpec(
-                FakePhotoViewer.class.getName(), "a2",
+        meth.put("pv.openPhotoList", methodSpec(FakePhotoViewer.class, "a2",
                 Arrays.asList(ArrayList.class.getName(), "int", "long", "long", "long", Object.class.getName())));
-        meth.put("pv.closePhoto", new NagramDexProfile.MethodSpec(
-                FakePhotoViewer.class.getName(), "xClose",
+        meth.put("pv.closePhoto", methodSpec(FakePhotoViewer.class, "xClose",
                 Arrays.asList("boolean", "boolean")));
-        meth.put("abmi.addSubItem", new NagramDexProfile.MethodSpec(
-                FakeVideoMenu.class.getName(), "xAddItem",
+        meth.put("abmi.addSubItem", methodSpec(FakeVideoMenu.class, "xAddItem",
                 Arrays.asList("int", "int", String.class.getName())));
-        meth.put("mo.isVideo", new NagramDexProfile.MethodSpec(
-                FakeMessageObject.class.getName(), "xIsVideo", Collections.emptyList()));
+        meth.put("mo.isVideo", methodSpec(FakeMessageObject.class, "xIsVideo", Collections.emptyList()));
 
-        meth.put("abmsi.setEnabledByColor4", new NagramDexProfile.MethodSpec(
-                FakeSubItem.class.getName(), "xColor4",
+        meth.put("abmsi.setEnabledByColor4", methodSpec(FakeSubItem.class, "xColor4",
                 Arrays.asList("int", "int", "int", "boolean")));
-        meth.put("rliv.setLayerColor", new NagramDexProfile.MethodSpec(
-                FakeSubItem.class.getName(), "xLayer",
+        meth.put("rliv.setLayerColor", methodSpec(FakeSubItem.class, "xLayer",
                 Arrays.asList("int", "java.lang.String")));
-        meth.put("lc.formatPluralString", new NagramDexProfile.MethodSpec(
-                FakeLocaleController.class.getName(), "lookupPluralTemplate",
+        meth.put("lc.formatPluralString", methodSpec(FakeLocaleController.class, "lookupPluralTemplate",
                 Arrays.asList("int", "java.lang.String")));
-        meth.put("tc.getIntKey", new NagramDexProfile.MethodSpec(
-                FakeThemeColors.class.getName(), "getIntKey", Collections.singletonList("java.lang.String")));
-        meth.put("theme.getColorRp", new NagramDexProfile.MethodSpec(FakeTheme.class.getName(),
-                "getColorFromProvider", Arrays.asList("int", FakeResourcesProvider.class.getName())));
-        meth.put("dtp.getColor", new NagramDexProfile.MethodSpec(
-                FakeDarkProvider.class.getName(), "getColor", Collections.singletonList("int")));
+        meth.put("tc.getIntKey", methodSpec(FakeThemeColors.class, "getIntKey", Collections.singletonList("java.lang.String")));
+        meth.put("theme.getColorRp", methodSpec(FakeTheme.class, "getColorFromProvider", Arrays.asList("int", FakeResourcesProvider.class.getName())));
+        meth.put("dtp.getColor", methodSpec(FakeDarkProvider.class, "getColor", Collections.singletonList("int")));
 
-        meth.put("mc.getInstance", new NagramDexProfile.MethodSpec(
-                FakeMediaController.class.getName(), "xGetInst", Collections.emptyList()));
-        meth.put("mc.clearPlaylist", new NagramDexProfile.MethodSpec(
-                FakeMediaController.class.getName(), "xClearPlaylist", Collections.emptyList()));
-        meth.put("mc.requestAudioFocus", new NagramDexProfile.MethodSpec(
-                FakeMediaController.class.getName(), "xAudioFocus",
+        meth.put("mc.getInstance", methodSpec(FakeMediaController.class, "xGetInst", Collections.emptyList()));
+        meth.put("mc.clearPlaylist", methodSpec(FakeMediaController.class, "xClearPlaylist", Collections.emptyList()));
+        meth.put("mc.requestAudioFocus", methodSpec(FakeMediaController.class, "xAudioFocus",
                 Collections.singletonList(FakeMessageObject.class.getName())));
-        meth.put("mc.updateVolume", new NagramDexProfile.MethodSpec(
-                FakeMediaController.class.getName(), "xUpdateVol", Collections.emptyList()));
-        meth.put("mc.startProgressTimer", new NagramDexProfile.MethodSpec(
-                FakeMediaController.class.getName(), "xStartTimer", Collections.emptyList()));
-        meth.put("mc.setPlaybackSpeed", new NagramDexProfile.MethodSpec(
-                FakeMediaController.class.getName(), "xSetSpeed",
+        meth.put("mc.updateVolume", methodSpec(FakeMediaController.class, "xUpdateVol", Collections.emptyList()));
+        meth.put("mc.startProgressTimer", methodSpec(FakeMediaController.class, "xStartTimer", Collections.emptyList()));
+        meth.put("mc.setPlaybackSpeed", methodSpec(FakeMediaController.class, "xSetSpeed",
                 Arrays.asList("float", "boolean")));
 
-        meth.put("mo.getId", new NagramDexProfile.MethodSpec(
-                FakeMessageObject.class.getName(), "xGetId", Collections.emptyList()));
-        meth.put("mo.getDuration", new NagramDexProfile.MethodSpec(
-                FakeMessageObject.class.getName(), "xGetDuration", Collections.emptyList()));
-        meth.put("mo.getDocument", new NagramDexProfile.MethodSpec(
-                FakeMessageObject.class.getName(), "xGetDoc", Collections.emptyList()));
+        meth.put("mo.getId", methodSpec(FakeMessageObject.class, "xGetId", Collections.emptyList()));
+        meth.put("mo.getDuration", methodSpec(FakeMessageObject.class, "xGetDuration", Collections.emptyList()));
+        meth.put("mo.getDocument", methodSpec(FakeMessageObject.class, "xGetDoc", Collections.emptyList()));
 
-        meth.put("exo.getPlaybackState", new NagramDexProfile.MethodSpec(
-                FakeExoPlayer.class.getName(), "xState", Collections.emptyList()));
-        meth.put("exo.getPlayWhenReady", new NagramDexProfile.MethodSpec(
-                FakeExoPlayer.class.getName(), "xReady", Collections.emptyList()));
-        meth.put("exo.getPlaybackParameters", new NagramDexProfile.MethodSpec(
-                FakeExoPlayer.class.getName(), "xParams", Collections.emptyList()));
+        meth.put("exo.getPlaybackState", methodSpec(FakeExoPlayer.class, "xState", Collections.emptyList()));
+        meth.put("exo.getPlayWhenReady", methodSpec(FakeExoPlayer.class, "xReady", Collections.emptyList()));
+        meth.put("exo.getPlaybackParameters", methodSpec(FakeExoPlayer.class, "xParams", Collections.emptyList()));
 
-        meth.put("nc.getInstance", new NagramDexProfile.MethodSpec(
-                FakeNotificationCenter.class.getName(), "xGetInst", Collections.singletonList("int")));
-        meth.put("nc.addObserver", new NagramDexProfile.MethodSpec(
-                FakeNotificationCenter.class.getName(), "xAdd",
+        meth.put("nc.getInstance", methodSpec(FakeNotificationCenter.class, "xGetInst", Collections.singletonList("int")));
+        meth.put("nc.addObserver", methodSpec(FakeNotificationCenter.class, "xAdd",
                 Arrays.asList(FakeNotificationObserver.class.getName(), "int")));
-        meth.put("nc.removeObserver", new NagramDexProfile.MethodSpec(
-                FakeNotificationCenter.class.getName(), "xRemove",
+        meth.put("nc.removeObserver", methodSpec(FakeNotificationCenter.class, "xRemove",
                 Arrays.asList(FakeNotificationObserver.class.getName(), "int")));
-        meth.put("nc.postNotificationName", new NagramDexProfile.MethodSpec(
-                FakeNotificationCenter.class.getName(), "xPost",
+        meth.put("nc.postNotificationName", methodSpec(FakeNotificationCenter.class, "xPost",
                 Arrays.asList("int", Object[].class.getName())));
 
-        meth.put("mdc.getInstance", new NagramDexProfile.MethodSpec(
-                FakeMediaDataController.class.getName(), "xGetInst", Collections.singletonList("int")));
-        meth.put("mdc.loadMedia", new NagramDexProfile.MethodSpec(
-                FakeMediaDataController.class.getName(), "O0",
+        meth.put("mdc.getInstance", methodSpec(FakeMediaDataController.class, "xGetInst", Collections.singletonList("int")));
+        meth.put("mdc.loadMedia", methodSpec(FakeMediaDataController.class, "O0",
                 Arrays.asList("long", "int", "int", "int", "int", "long", "int", "int", "int",
                         Object.class.getName(), "java.lang.String")));
 
@@ -564,6 +542,9 @@ final class NagramAliasTest {
         testDexProfileCacheAndFingerprint();
         testLoadableProfile();
         testExactMethodAliases();
+        testAccountEvidence();
+        testCovariantReturnDescriptors();
+        testDocumentGetterEvidence();
         testMemberAliasesAndAdaptiveCalls();
         testThemeColorsAndLocalePluralFallback();
         testManualInjectAndSharedMedia11Arg();
@@ -618,14 +599,15 @@ final class NagramAliasTest {
                             && "O0".length() == 2);
             TestMain.check("APK 指纹变化后缓存失效", NagramDexProfile.readCache(cache, fp + "diff") == null);
 
-            Properties corrupted = new Properties();
-            corrupted.setProperty("rules", "0");
-            corrupted.setProperty("apk", fp);
-            File stale = new File(dir, "stale.properties");
-            try (FileOutputStream out = new FileOutputStream(stale)) {
-                corrupted.store(out, "stale");
+            Properties stale = new Properties();
+            try (FileInputStream in = new FileInputStream(cache)) {
+                stale.load(in);
             }
-            TestMain.check("规则版本号变更后缓存失效", NagramDexProfile.readCache(stale, fp) == null);
+            stale.setProperty("rules", "0");
+            try (FileOutputStream out = new FileOutputStream(cache)) {
+                stale.store(out, "same APK and complete bindings; only rules changed");
+            }
+            TestMain.check("仅规则版本不同也拒绝原本有效的缓存", NagramDexProfile.readCache(cache, fp) == null);
         } catch (Exception e) {
             throw new AssertionError("DEX fingerprint/cache test failed", e);
         }
@@ -649,7 +631,7 @@ final class NagramAliasTest {
 
         String missingClass = "fixture.Absent";
         NagramDexProfile.MethodSpec missingMethod = new NagramDexProfile.MethodSpec(
-                FakeMessageObject.class.getName(), "absent", Collections.emptyList());
+                FakeMessageObject.class.getName(), "absent", Collections.emptyList(), "void");
         NagramDexProfile.FieldSpec missingField = new NagramDexProfile.FieldSpec(
                 FakeMessageObject.class.getName(), "currentAccount", "long");
         classes.put(NagramDexProfile.KEY_TC, missingClass);
@@ -673,6 +655,64 @@ final class NagramAliasTest {
             TestMain.check("必需绑定反射失败仍拒绝整个 profile: " + kind, NagramDexProfile.loadableProfile(
                     new NagramDexProfile(badClasses, badMethods, badFields), bridge, logger) == null);
         }
+    }
+
+    private static void testAccountEvidence() {
+        List<String> noCallback = Collections.emptyList();
+        List<String> account = Collections.singletonList("account");
+        List<String> other = Collections.singletonList("progressSeconds");
+        TestMain.check("没有可选视频回调也能从暂停和定位锁定账号", "account".equals(
+                NagramDexResolver.selectAccountField(account, account, noCallback)));
+        TestMain.check("音频两条独立证据一致，不由异常或模糊的视频证据否决", "account".equals(
+                NagramDexResolver.selectAccountField(account, account, other)) && "account".equals(
+                NagramDexResolver.selectAccountField(account, account, Arrays.asList("a", "b"))));
+        TestMain.check("账号字段不能靠单个方法的 int 猜测",
+                NagramDexResolver.selectAccountField(account, noCallback, noCallback) == null);
+        TestMain.check("不同音频路径读取的字段冲突时拒绝绑定",
+                NagramDexResolver.selectAccountField(account, other, account) == null);
+        TestMain.check("多候选不按读取顺序猜账号",
+                NagramDexResolver.selectAccountField(Arrays.asList("progressSeconds", "account"),
+                        noCallback, account) == null);
+        TestMain.check("定位路径不可用时可由暂停和视频共同确认", "account".equals(
+                NagramDexResolver.selectAccountField(account, noCallback, account)));
+    }
+
+    private static void testDocumentGetterEvidence() {
+        List<String> both = Arrays.asList("fast", "full");
+        List<String> none = Collections.emptyList();
+        List<String> full = Collections.singletonList("full");
+        TestMain.check("两个文档 getter 且没有可选视频回调时，采用实际播放方法唯一调用的 getter",
+                full.equals(NagramDexResolver.documentGetterCandidates(both, full::contains, none::contains)));
+        TestMain.check("视频路径不可否决播放方法选定的文档 getter",
+                full.equals(NagramDexResolver.documentGetterCandidates(both, full::contains, "fast"::equals)));
+        TestMain.check("两个文档 getter 都被播放方法调用时不按顺序选择",
+                NagramDexResolver.documentGetterCandidates(both, both::contains, full::contains).size() != 1);
+        TestMain.check("播放方法没有直接证据时保留视频 getter 的独立消歧",
+                full.equals(NagramDexResolver.documentGetterCandidates(both, none::contains, full::contains)));
+    }
+
+    interface GenericValue<T> {
+        T get();
+    }
+
+    static final class TextValue implements GenericValue<String> {
+        public String get() { return "value"; }
+    }
+
+    private static void testCovariantReturnDescriptors() {
+        HostBridge bridge = new HostBridge(NagramAliasTest.class.getClassLoader(), (message, cause) -> {});
+        String name = TextValue.class.getName() + "#get|";
+        NagramDexProfile.MethodSpec text = NagramDexProfile.MethodSpec.decode(name + "|java.lang.String");
+        NagramDexProfile.MethodSpec erased = NagramDexProfile.MethodSpec.decode(name + "|java.lang.Object");
+        NagramDexProfile.MethodSpec wrong = NagramDexProfile.MethodSpec.decode(name + "|int");
+        Method real = text == null ? null : text.resolve(bridge, new HashMap<>());
+        Method synthetic = erased == null ? null : erased.resolve(bridge, new HashMap<>());
+        TestMain.check("精确返回类型区分协变实现与编译器桥接方法",
+                real != null && !real.isBridge() && real.getReturnType() == String.class
+                        && synthetic != null && synthetic.isBridge() && synthetic.getReturnType() == Object.class);
+        TestMain.check("错误返回类型和旧的无返回类型描述均不可绑定",
+                wrong != null && wrong.resolve(bridge, new HashMap<>()) == null
+                        && NagramDexProfile.MethodSpec.decode(name) == null);
     }
 
     private static void testExactMethodAliases() {

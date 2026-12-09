@@ -31,7 +31,7 @@ import java.util.zip.ZipFile;
  * 不因单一辅助 UI/回调缺失而整体拒载。</p>
  */
 final class NagramDexProfile {
-    static final String RULE_VERSION = "9";
+    static final String RULE_VERSION = "10";
     private static final String CACHE_PATH = "cache/nagramx-video-timer/nagram-dex.properties";
     private static final String CLASS_PREFIX = "c.";
     private static final String METHOD_PREFIX = "m.";
@@ -129,11 +129,13 @@ final class NagramDexProfile {
         final String className;
         final String methodName;
         final List<String> paramTypes;
+        final String returnType;
 
-        MethodSpec(String className, String methodName, List<String> paramTypes) {
+        MethodSpec(String className, String methodName, List<String> paramTypes, String returnType) {
             this.className = className;
             this.methodName = methodName;
             this.paramTypes = Collections.unmodifiableList(new ArrayList<>(paramTypes));
+            this.returnType = returnType;
         }
 
         String encode() {
@@ -142,26 +144,27 @@ final class NagramDexProfile {
                 if (i > 0) sb.append(',');
                 sb.append(paramTypes.get(i));
             }
-            return sb.toString();
+            return sb.append('|').append(returnType).toString();
         }
 
         static MethodSpec decode(String raw) {
             if (raw == null) return null;
             int hash = raw.indexOf('#');
             int bar = raw.indexOf('|');
-            if (hash <= 0 || bar <= hash + 1) return null;
+            int resultBar = raw.lastIndexOf('|');
+            if (hash <= 0 || bar <= hash + 1 || resultBar <= bar || resultBar == raw.length() - 1) return null;
             String owner = raw.substring(0, hash);
             String name = raw.substring(hash + 1, bar);
-            String paramsRaw = raw.substring(bar + 1);
+            String paramsRaw = raw.substring(bar + 1, resultBar);
             List<String> params = paramsRaw.isEmpty()
                     ? Collections.emptyList()
                     : Arrays.asList(paramsRaw.split(","));
-            return new MethodSpec(owner, name, params);
+            return new MethodSpec(owner, name, params, raw.substring(resultBar + 1));
         }
 
         Method resolve(HostBridge bridge, Map<String, Class<?>> classCache) {
             Class<?> owner = loadOwner(bridge, classCache, className);
-            return bridge.findDeclaredMethod(owner, methodName, paramTypes);
+            return bridge.findDeclaredMethod(owner, methodName, paramTypes, returnType);
         }
     }
 

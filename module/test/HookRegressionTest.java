@@ -1,7 +1,11 @@
 package com.shitianyaa.nagramx.videotimer;
 
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.view.SurfaceView;
+import android.view.TextureView;
 import android.view.View;
 
 import com.shitianyaa.nagramx.videotimer.core.Xp;
@@ -21,6 +25,7 @@ final class HookRegressionTest {
     private final Map<Executable, Hooker> registered = new HashMap<>();
     private final Set<Executable> proceeding = new HashSet<>();
     private final NagramXHooks hooks;
+    private final NagramXHooks.InstallResult installResult;
     private final VideoBackgroundSession session;
     private final HostProfile host;
     private final MediaController controller = new MediaController();
@@ -34,6 +39,10 @@ final class HookRegressionTest {
     }
 
     private HookRegressionTest(boolean installAllHooks, boolean r8Host) throws Exception {
+        this(installAllHooks, r8Host, null);
+    }
+
+    private HookRegressionTest(boolean installAllHooks, boolean r8Host, String rejectedHook) throws Exception {
         current = this;
         MediaController.instance = controller;
         PhotoViewer.instance = new PhotoViewer();
@@ -46,12 +55,16 @@ final class HookRegressionTest {
         Map<String, NagramDexProfile.MethodSpec> methods = new HashMap<>();
         Map<String, NagramDexProfile.FieldSpec> fields = new HashMap<>();
         Class<?> barClass = r8Host ? R8PlaybackBar.class : ContextView.class;
+        classes.put(NagramDexProfile.KEY_APC, ThumbnailCell.class.getName());
+        classes.put(NagramDexProfile.KEY_IL, (r8Host ? R8ThumbnailLoader.class : ThumbnailLoader.class).getName());
         if (r8Host) {
             classes.put(NagramDexProfile.KEY_FCV, barClass.getName());
             classes.put(NagramDexProfile.KEY_FCV_CLICK, R8PlaybackBar.Click.class.getName());
             classes.put(NagramDexProfile.KEY_FCV_SPEED, R8PlaybackBar.Speed.class.getName());
             classes.put(NagramDexProfile.KEY_PV_PROVIDER_INTERFACE, R8PhotoProvider.class.getName());
             methods.put("fcv.checkPlayer", methodSpec(barClass, "g", "boolean"));
+            methods.put("il.getStrippedPhotoBitmap", methodSpec(R8ThumbnailLoader.class, "loadStripped",
+                    String.class.getName(), byte[].class.getName()));
             methods.put("fcvSpeed.onItemClick", methodSpec(R8PlaybackBar.Speed.class, "i", "int"));
             methods.put("pv.chooseSpeed", methodSpec(PhotoViewer.class, "w", "boolean", "boolean", "float"));
             methods.put("mc.seekToProgress", methodSpec(MediaController.class, "k0", MessageObject.class.getName(), "float"));
@@ -85,9 +98,14 @@ final class HookRegressionTest {
                         return Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[]{HookBuilder.class},
                                 (builder, op, args) -> {
                                     if (op.getName().equals("intercept")) {
-                                        registered.put(target, (Hooker) args[0]);
+                                        if (target.getName().equals(rejectedHook)) return null;
+                                        Hooker hooker = (Hooker) args[0];
+                                        registered.put(target, hooker);
                                         return Proxy.newProxyInstance(getClass().getClassLoader(),
-                                                new Class<?>[]{HookHandle.class}, (handle, action, parameters) -> null);
+                                                new Class<?>[]{HookHandle.class}, (handle, action, parameters) -> {
+                                                    if (action.getName().equals("unhook")) registered.remove(target, hooker);
+                                                    return null;
+                                                });
                                     }
                                     return builder;
                                 });
@@ -100,9 +118,13 @@ final class HookRegressionTest {
         field.setAccessible(true);
         session = (VideoBackgroundSession) field.get(hooks);
         if (installAllHooks) {
-            TestMain.check("正常启动可以安装视频 Hook", hooks.install() != NagramXHooks.InstallResult.FAILED);
+            installResult = hooks.install();
+            if (rejectedHook == null) {
+                TestMain.check("正常启动可以安装视频 Hook", installResult != NagramXHooks.InstallResult.FAILED);
+            }
             return;
         }
+        installResult = null;
         for (String name : new String[]{"hookPhotoViewerClose", "hookPhotoViewerState", "hookPlaylistPreservation", "hookSessionTeardown", "hookDownloadCancel", "hookChatActivityGuards"}) {
             Method installer = NagramXHooks.class.getDeclaredMethod(name);
             installer.setAccessible(true);
@@ -115,7 +137,7 @@ final class HookRegressionTest {
     }
 
     private static NagramDexProfile.MethodSpec methodSpec(Class<?> type, String name, String... params) {
-        return new NagramDexProfile.MethodSpec(type.getName(), name, Arrays.asList(params));
+        return NagramAliasTest.methodSpec(type, name, Arrays.asList(params));
     }
 
     Object callStatic(Class<?> owner, String name, Class<?>[] types, Object... args) throws Throwable {
@@ -447,11 +469,12 @@ final class HookRegressionTest {
     private List<Boolean> beginPendingHandoff(MessageObject first, MessageObject second) throws Exception {
         start(first, second);
         attachLaunchActivity();
+        VideoPlayer original = controller.videoPlayer;
         PhotoViewer.instance.deferAdoption = true;
         PlayerUiAgent ui = new PlayerUiAgent(host, session, new HostStrings(host.bridge, (m, t) -> {}), (m, t) -> {});
         List<Boolean> results = new ArrayList<>();
         TestMain.check("转交开始时等待宿主接管", ui.openInFullscreen(first, results::add) && results.isEmpty()
-                && PhotoViewer.instance.injectingVideoPlayer == controller.videoPlayer);
+                && PhotoViewer.instance.injectingVideoPlayer == original);
         return results;
     }
 
@@ -481,6 +504,33 @@ final class HookRegressionTest {
                 && old.released && stopped.controller.videoPlayer == null && stopped.controller.playingMessageObject == null
                 && PhotoViewer.instance.injectingVideoPlayer == null && !stopped.session.isBackgroundActive());
 
+        HookRegressionTest cleared = new HookRegressionTest();
+        cleared.controller.dropPlayerOnFullscreen = true;
+        results = cleared.beginPendingHandoff(first, second);
+        VideoPlayer pending = PhotoViewer.instance.injectingVideoPlayer;
+        TestMain.check("原版宿主转交时已清空控制器引用",
+                pending != null && cleared.controller.videoPlayer == null && cleared.controller.playingMessageObject == null);
+        cleared.session.arm(VideoBackgroundSession.MODE_DURATION, 5, first.getId());
+        cleared.controller.cleanupPlayer(true, true);
+        TestMain.check("停止立刻撤销宿主尚未接管的播放器和旧定时",
+                PhotoViewer.instance.injectingVideoPlayer == null && pending != null && !pending.playing
+                        && !cleared.session.isArmed());
+        android.os.Handler.runPendingReopens();
+        TestMain.check("清空控制器引用后停止不会复活旧视频",
+                results.equals(Collections.singletonList(false)) && cleared.controller.videoPlayer == null
+                        && !cleared.session.isActive() && !cleared.session.isBackgroundActive());
+
+        HookRegressionTest adopted = new HookRegressionTest();
+        adopted.controller.dropPlayerOnFullscreen = true;
+        results = adopted.beginPendingHandoff(first, second);
+        VideoPlayer returning = PhotoViewer.instance.injectingVideoPlayer;
+        PhotoViewer.instance.adoptPendingPlayer();
+        android.os.Handler.runPendingReopens();
+        TestMain.check("原版清空控制器引用后仍可正常完成全屏接管，播放不中断",
+                results.equals(Collections.singletonList(true)) && PhotoViewer.instance.videoPlayer == returning
+                        && returning != null && returning.playing && returning.pauseCalls == 0
+                        && adopted.controller.videoPlayer == null && !adopted.session.isBackgroundActive());
+
         HookRegressionTest music = new HookRegressionTest();
         results = music.beginPendingHandoff(first, second);
         MessageObject song = new MessageObject(53);
@@ -493,9 +543,120 @@ final class HookRegressionTest {
                 && activeSong != null && !activeSong.released && !music.session.isBackgroundActive());
     }
 
+    private static void verifyStopAfterViewerAdoption(boolean r8Host) throws Throwable {
+        String hostName = r8Host ? "R8：" : "原版：";
+        MessageObject first = new MessageObject(54);
+        MessageObject next = new MessageObject(55);
+
+        HookRegressionTest stopped = new HookRegressionTest(false, r8Host);
+        stopped.controller.dropPlayerOnFullscreen = true;
+        List<Boolean> results = stopped.beginPendingHandoff(first, next);
+        PhotoViewer viewer = PhotoViewer.instance;
+        VideoPlayer old = viewer.injectingVideoPlayer;
+        viewer.adoptPendingPlayer();
+        stopped.session.arm(VideoBackgroundSession.MODE_DURATION, 5, first.getId());
+        TestMain.check(hostName + "停止回归进入宿主已接管、控制器已清空、模块尚待确认的窗口",
+                old != null && old.playing && viewer.videoPlayer == old && viewer.currentMessageObject == first
+                        && viewer.injectingVideoPlayer == null && stopped.controller.videoPlayer == null
+                        && stopped.controller.playingMessageObject == null && results.isEmpty()
+                        && stopped.session.hasPendingFullscreenHandoff() && stopped.session.isArmed());
+        stopped.controller.cleanupPlayer(true, true);
+        TestMain.check(hostName + "停止立即暂停同一旧视频并撤销交接与旧定时",
+                !old.playing && viewer.manuallyPaused && old.pauseCalls == 1
+                        && !stopped.session.hasPendingFullscreenHandoff() && !stopped.session.isArmed());
+
+        MessageObject song = new MessageObject(56);
+        song.music = true;
+        stopped.controller.playMessage(song, false);
+        VideoPlayer songPlayer = stopped.controller.videoPlayer;
+        TestMain.check(hostName + "停止后新歌已开始播放，旧回调尚未执行",
+                songPlayer != null && songPlayer.playing && results.isEmpty());
+        android.os.Handler.runPendingReopens();
+        TestMain.check(hostName + "旧回调只报告一次取消，不复活旧视频也不停止新歌",
+                results.equals(Collections.singletonList(false)) && !old.playing && old.pauseCalls == 1
+                        && stopped.controller.playingMessageObject == song && stopped.controller.videoPlayer == songPlayer
+                        && songPlayer != null && songPlayer.playing && !songPlayer.released);
+
+        HookRegressionTest replaced = new HookRegressionTest(false, r8Host);
+        replaced.controller.dropPlayerOnFullscreen = true;
+        results = replaced.beginPendingHandoff(first, next);
+        viewer = PhotoViewer.instance;
+        viewer.adoptPendingPlayer();
+        viewer.imagesArr.clear();
+        viewer.imagesArr.add(first);
+        viewer.imagesArr.add(next);
+        viewer.setImageIndex(1);
+        VideoPlayer nextPlayer = viewer.videoPlayer;
+        TestMain.check(hostName + "替换场景在等待旧确认时已播放新的全屏视频",
+                nextPlayer != null && nextPlayer.playing && viewer.currentMessageObject == next
+                        && replaced.session.hasPendingFullscreenHandoff());
+        replaced.controller.cleanupPlayer(true, true);
+        android.os.Handler.runPendingReopens();
+        TestMain.check(hostName + "停止及旧回调不触碰后来接管的另一全屏播放器",
+                results.equals(Collections.singletonList(false)) && viewer.videoPlayer == nextPlayer
+                        && nextPlayer != null && nextPlayer.playing && nextPlayer.pauseCalls == 0
+                        && !viewer.manuallyPaused);
+
+        HookRegressionTest reused = new HookRegressionTest(false, r8Host);
+        reused.controller.dropPlayerOnFullscreen = true;
+        results = reused.beginPendingHandoff(first, next);
+        viewer = PhotoViewer.instance;
+        VideoPlayer reusedPlayer = viewer.injectingVideoPlayer;
+        viewer.adoptPendingPlayer();
+        // A host can reuse a player instance. Same message ID in a different account is not the old item.
+        MessageObject differentAccount = new MessageObject(first.getId());
+        differentAccount.currentAccount = first.currentAccount + 1;
+        viewer.currentMessageObject = differentAccount;
+        reused.controller.cleanupPlayer(true, true);
+        android.os.Handler.runPendingReopens();
+        TestMain.check(hostName + "复用播放器但账号已变时不暂停新视频",
+                results.equals(Collections.singletonList(false)) && viewer.videoPlayer == reusedPlayer
+                        && viewer.currentMessageObject == differentAccount && reusedPlayer != null
+                        && reusedPlayer.playing && reusedPlayer.pauseCalls == 0 && !viewer.manuallyPaused);
+    }
+
+    private static void verifyRequiredVideoHooks() throws Exception {
+        HookRegressionTest rejectedStop = new HookRegressionTest(true, false, "cleanupPlayer");
+        TestMain.check("停止 Hook 注册失败不启用自建视频功能",
+                rejectedStop.installResult == NagramXHooks.InstallResult.FAILED
+                        && !rejectedStop.registered.containsKey(rejectedStop.host.photo.setParentActivity)
+                        && !rejectedStop.registered.containsKey(rejectedStop.host.photo.closePhoto));
+        HookRegressionTest rejectedClose = new HookRegressionTest(true, false, "closePhoto");
+        TestMain.check("关闭 Hook 注册失败撤销已装的菜单与停止 Hook",
+                rejectedClose.installResult == NagramXHooks.InstallResult.FAILED
+                        && !rejectedClose.registered.containsKey(rejectedClose.host.photo.setParentActivity)
+                        && !rejectedClose.registered.containsKey(rejectedClose.host.media.cleanupPlayer4));
+    }
+
+    private static void verifyPlaylistThumbnails(boolean r8Host) throws Throwable {
+        HookRegressionTest fixture = new HookRegressionTest(true, r8Host);
+        MessageObject first = new MessageObject(61);
+        fixture.start(first, new MessageObject(62));
+        ThumbnailCell cell = new ThumbnailCell();
+        Bitmap stripped = allocate(Bitmap.class);
+        ThumbnailLoader.result = stripped;
+        R8ThumbnailLoader.result = stripped;
+        first.document.thumbs.add(new TL_photoStrippedSize());
+        fixture.call(cell, "setMessageObject", new Class<?>[]{MessageObject.class}, first);
+        TestMain.check((r8Host ? "R8 String 优先" : "原版 bytes 优先") + "的内嵌缩略图进入播放列表",
+                cell.radialProgress.overlay == stripped);
+        Bitmap ordinary = allocate(Bitmap.class);
+        BitmapFactory.nextDecoded = ordinary;
+        first.document.thumbs.clear();
+        first.document.thumbs.add(new ThumbnailBytes());
+        fixture.call(cell, "setMessageObject", new Class<?>[]{MessageObject.class}, first);
+        TestMain.check("普通缩略图继续走 BitmapFactory", cell.radialProgress.overlay == ordinary);
+        BitmapFactory.nextDecoded = null;
+    }
+
     static void run() {
         try {
             verifyCancelledHandoffs();
+            verifyStopAfterViewerAdoption(false);
+            verifyStopAfterViewerAdoption(true);
+            verifyRequiredVideoHooks();
+            verifyPlaylistThumbnails(false);
+            verifyPlaylistThumbnails(true);
             new HookRegressionTest().verifyListenQueue();
             new HookRegressionTest().verifyListenSeek(false);
             new HookRegressionTest(false, true).verifyListenSeek(true);
@@ -733,13 +894,24 @@ final class HookRegressionTest {
             HookRegressionTest failedTransfer = new HookRegressionTest();
             MediaControllerAgent media = new MediaControllerAgent(failedTransfer.host, failedTransfer.session, (m, t) -> {});
             VideoPlayer rejected = new VideoPlayer();
-            Object delegate = rejected.delegate, texture = rejected.textureView;
+            Object delegate = rejected.delegate;
+            TextureView texture = allocate(TextureView.class);
+            SurfaceView surface = allocate(SurfaceView.class);
+            rejected.setTextureView(texture);
+            rejected.setSurfaceView(surface);
+            boolean[] attemptedWithoutOutput = {false};
             boolean transferred = media.startBackgroundPlayback(rejected, first,
-                    Collections.singletonList(first), 0L, (p, m) -> false);
+                    Collections.singletonList(first), 0L, (p, m) -> {
+                        VideoPlayer player = (VideoPlayer) p;
+                        attemptedWithoutOutput[0] = player.textureView == null && player.surfaceView == null;
+                        return false;
+                    });
+            TestMain.check("尝试接管时两个画面输出已经拆除", attemptedWithoutOutput[0]);
             TestMain.check("转交失败向调用方报告失败", !transferred);
             TestMain.check("转交失败不遗留后台激活状态", !failedTransfer.session.isBackgroundActive());
             TestMain.check("转交失败恢复原视频回调", rejected.delegate == delegate);
-            TestMain.check("转交失败恢复原画面输出", rejected.textureView == texture);
+            TestMain.check("转交失败恢复两个原画面输出",
+                    rejected.textureView == texture && rejected.surfaceView == surface);
 
             PhotoViewer.instance.videoPlayer = rejected;
             PhotoViewer.instance.currentMessageObject = first;
@@ -754,6 +926,9 @@ final class HookRegressionTest {
                             && failedTransfer.controller.videoPlayer == null
                             && failedTransfer.controller.playingMessageObject == null
                             && rejected.delegate == delegate && !failedTransfer.session.isActive());
+            TestMain.check("原生接管抛异常前拆除、抛异常后恢复两个画面输出",
+                    failedTransfer.controller.failedInjectSawDetachedOutput
+                            && rejected.textureView == texture && rejected.surfaceView == surface);
 
             HookRegressionTest reopen = new HookRegressionTest();
             reopen.start(first, second);
@@ -835,6 +1010,7 @@ class MediaController {
     MessageObject playingMessageObject;
     boolean isPaused, forceLoopCurrentPlaylist, downloadingCurrentMessage;
     boolean cleanupOnVideoStart, cleanupOnTrackNotification, failNativeInject;
+    boolean dropPlayerOnFullscreen, failedInjectSawDetachedOutput;
     boolean rejectSeek;
     float lastSeekFraction;
     float musicSpeed = 1f, videoSpeed = 1f;
@@ -852,7 +1028,10 @@ class MediaController {
     List<Object> getPlaylist() { return playlist; }
     void injectVideoPlayer(VideoPlayer player, MessageObject message) throws Throwable {
         videoPlayer = player; playingMessageObject = message;
-        if (failNativeInject) throw new IllegalStateException("Player delegate binding failed");
+        if (failNativeInject) {
+            failedInjectSawDetachedOutput = player.textureView == null && player.surfaceView == null;
+            throw new IllegalStateException("Player delegate binding failed");
+        }
         // Models a synchronous chat listener reacting to the native start broadcast.
         if (cleanupOnVideoStart && message.isVideo()) cleanupPlayer(true, true);
     }
@@ -866,7 +1045,7 @@ class MediaController {
         }
         if (fullscreen) PhotoViewer.instance.injectingVideoPlayer = videoPlayer;
         if (videoPlayer != null && !fullscreen) videoPlayer.released = true;
-        if (!fullscreen) videoPlayer = null;
+        if (!fullscreen || dropPlayerOnFullscreen) videoPlayer = null;
         playingMessageObject = null;
         downloadingCurrentMessage = false;
     }
@@ -934,7 +1113,7 @@ class MessageObject {
     boolean isHiddenSensitive() { return hiddenSensitive; }
 }
 class OriginalTl {
-    static class Document {}
+    static class Document { final ArrayList<Object> thumbs = new ArrayList<>(); }
 
     static final class Message {
         final MessageObject message;
@@ -944,6 +1123,27 @@ class OriginalTl {
 class FileLoader {
     int cancelled;
     void cancelLoadFile(OriginalTl.Document document) { cancelled++; }
+    static Object getClosestPhotoSizeWithSize(ArrayList<?> thumbs, int size) {
+        return thumbs.isEmpty() ? null : thumbs.get(0);
+    }
+}
+class ThumbnailBytes { final byte[] bytes = {1, 2, 3}; }
+class TL_photoStrippedSize extends ThumbnailBytes {}
+class ThumbnailCell {
+    final ThumbnailOverlay radialProgress = new ThumbnailOverlay();
+    void setMessageObject(MessageObject message) {}
+}
+class ThumbnailOverlay {
+    Bitmap overlay;
+    void setImageOverlay(Bitmap bitmap) { overlay = bitmap; }
+}
+class ThumbnailLoader {
+    static Bitmap result;
+    static Bitmap getStrippedPhotoBitmap(byte[] bytes, String filter) { return result; }
+}
+class R8ThumbnailLoader {
+    static Bitmap result;
+    static Bitmap loadStripped(String filter, byte[] bytes) { return result; }
 }
 class VideoPlayer {
     boolean released;
@@ -952,17 +1152,20 @@ class VideoPlayer {
     long position;
     long duration = 120_000L;
     int state = 3;
-    Object delegate = new Object(), textureView = new Object(), surfaceView;
+    Object delegate = new Object();
+    TextureView textureView;
+    SurfaceView surfaceView;
     boolean isPlaying() { return playing; }
-    void pause() { playing = false; }
+    int pauseCalls;
+    void pause() { playing = false; pauseCalls++; }
     int getPlaybackState() { return state; }
     long getDuration() { return duration; }
     long getCurrentPosition() { return position; }
     float getPlaybackSpeed() { return speed; }
     void setPlaybackSpeed(float speed) { this.speed = speed; }
     void setDelegate(Object delegate) { this.delegate = delegate; }
-    void setTextureView(Object texture) { textureView = texture; }
-    void setSurfaceView(Object surface) { surfaceView = surface; }
+    void setTextureView(TextureView texture) { textureView = texture; }
+    void setSurfaceView(SurfaceView surface) { surfaceView = surface; }
     void setLooping(boolean looping) {}
     void setStreamType(int type) {}
     void onRenderedFirstFrame() {}

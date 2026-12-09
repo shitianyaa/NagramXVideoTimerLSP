@@ -113,8 +113,18 @@ final class NagramXHooks {
             hookMiniPlayer();
             return true;
         }
-        if (!hookPhotoViewerClose()) {
+        HookHandle teardownHook = hookSessionTeardown();
+        if (teardownHook == null) {
             menuHook.unhook();
+            Xp.log("视频功能不可用：宿主停止播放 Hook 未安装");
+            return false;
+        }
+        if (!hookPhotoViewerClose()) {
+            try {
+                teardownHook.unhook();
+            } finally {
+                menuHook.unhook();
+            }
             return false;
         }
         session.bind(
@@ -132,7 +142,6 @@ final class NagramXHooks {
         hookPlaylistPreservation();
         hookTrackEnd();
         hookDownloadCancel();
-        hookSessionTeardown();
         hookStrayViewerCallbacks();
 
         hookIdentityQueries();
@@ -477,10 +486,8 @@ final class NagramXHooks {
         });
     }
 
-    private void hookSessionTeardown() {
-        Method method = host.media.cleanupPlayer4;
-        if (method == null) return;
-        intercept(method, chain -> {
+    private HookHandle hookSessionTeardown() {
+        return Xp.hook(host.media.cleanupPlayer4, chain -> {
             Object[] args = chain.getArgs().toArray();
             boolean stopService = (args.length > 1 && Boolean.TRUE.equals(args[1]));
             boolean transferToPhotoViewer = (args.length > 3 && Boolean.TRUE.equals(args[3]));
@@ -493,7 +500,8 @@ final class NagramXHooks {
             if (switching && !transferToPhotoViewer) {
                 return chain.proceed();
             }
-            if (session.isBackgroundActive() && stopService && !transferToPhotoViewer) {
+            if (stopService && !transferToPhotoViewer
+                    && (session.isBackgroundActive() || session.hasPendingFullscreenHandoff())) {
                 endSession();
             } else if (session.isBackgroundActive() && transferToPhotoViewer) {
                 session.markBackgroundActive(false);
@@ -985,7 +993,7 @@ final class NagramXHooks {
         Bitmap bitmap = null;
         if ("TL_photoStrippedSize".equals(thumb.getClass().getSimpleName())) {
             Class<?> imageLoader = bridge.loadClass("org.telegram.messenger.ImageLoader");
-            Object val = bridge.invokeStatic(imageLoader, "getStrippedPhotoBitmap", bytes, "b");
+            Object val = bridge.invokeStaticAdaptive(imageLoader, "getStrippedPhotoBitmap", bytes, "b");
             if (val instanceof Bitmap) {
                 bitmap = (Bitmap) val;
             }

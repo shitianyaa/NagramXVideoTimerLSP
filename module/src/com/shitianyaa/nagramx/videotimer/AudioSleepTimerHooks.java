@@ -42,8 +42,8 @@ final class AudioSleepTimerHooks implements AudioSleepTimerAgent.Playback {
         if (host.media.audioPlayerField == null || host.media.playMessage == null
                 || host.media.pauseMessage == null || host.message.isMusic == null
                 || host.message.getDocument == null || audioAttribute == null
-                || delegateField == null || host.playerUi.alertConstructor == null) {
-            logger.log("音频定时入口不可用：缺少音频播放器、类型校验、delegate 或原生播放器菜单", null);
+                || delegateField == null) {
+            logger.log("音频定时入口不可用：缺少音频播放器、类型校验或 delegate", null);
             return false;
         }
         HookHandle playHook = Xp.hook(host.media.playMessage, chain -> {
@@ -76,19 +76,23 @@ final class AudioSleepTimerHooks implements AudioSleepTimerAgent.Playback {
             if (host.playerUi.alertClass.isInstance(chain.getThisObject())) menu.attach(chain.getThisObject());
             return chain.proceed();
         });
-        if (playHook == null || pauseHook == null || !menu.install(alertHook != null || showHook != null)) {
-            for (HookHandle hook : new HookHandle[]{playHook, pauseHook, alertHook, showHook}) {
+        // 四参清理存在时必须观察它本身；仅挂二参包装方法会遗漏直接停止。
+        Method cleanup = host.media.cleanupPlayer4 != null ? host.media.cleanupPlayer4 : host.media.cleanupPlayer2;
+        HookHandle stopHook = cleanup == null || Modifier.isStatic(cleanup.getModifiers())
+                || cleanup.getReturnType() != void.class ? null : Xp.hook(cleanup, chain -> {
+                    Object result = chain.proceed();
+                    if (playDepth == 0 && stateDepth == 0 && media.playingMessage() == null) agent.cancel();
+                    return result;
+                });
+        if (playHook == null || pauseHook == null || stopHook == null
+                || !menu.install(alertHook != null || showHook != null)) {
+            for (HookHandle hook : new HookHandle[]{playHook, pauseHook, stopHook, alertHook, showHook}) {
                 if (hook != null) hook.unhook();
             }
-            logger.log("音频定时入口不可用：播放或更多菜单 Hook 安装失败", null);
+            logger.log("音频定时入口不可用：播放、停止或更多菜单 Hook 安装失败", null);
             return false;
         }
         installed = true;
-        if (host.media.cleanupPlayer4 != null) Xp.hook(host.media.cleanupPlayer4, chain -> {
-            Object result = chain.proceed();
-            if (playDepth == 0 && stateDepth == 0 && media.playingMessage() == null) agent.cancel();
-            return result;
-        });
         if (host.player.setDelegate != null) Xp.hook(host.player.setDelegate, chain -> {
             Object result = chain.proceed();
             if (chain.getThisObject() == audioPlayer()) attachDelegate(chain.getArg(0));

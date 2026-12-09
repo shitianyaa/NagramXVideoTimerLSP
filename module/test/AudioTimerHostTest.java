@@ -24,7 +24,13 @@ final class AudioTimerHostTest {
     private final AudioSleepTimerHooks adapter;
     private final AudioSleepTimerAgent agent;
 
+    private final boolean installed;
+
     private AudioTimerHostTest() throws Exception {
+        this(false, false, false);
+    }
+
+    private AudioTimerHostTest(boolean omitConstructor, boolean onlyShortCleanup, boolean rejectStopHook) throws Exception {
         Controller.instance = controller;
         HostBridge bridge = new HostBridge(getClass().getClassLoader(), (message, error) -> {});
         Map<String, String> names = new HashMap<>();
@@ -49,6 +55,8 @@ final class AudioTimerHostTest {
             method.setAccessible(true);
             member.set(host.media, method);
         }
+        if (omitConstructor) unbind(host.playerUi, "alertConstructor");
+        if (onlyShortCleanup) unbind(host.media, "cleanupPlayer4");
         XposedModule module = new XposedModule() {};
         module.attachFramework((XposedInterface) Proxy.newProxyInstance(getClass().getClassLoader(),
                 new Class<?>[]{XposedInterface.class}, (proxy, method, args) -> {
@@ -57,9 +65,13 @@ final class AudioTimerHostTest {
                     return Proxy.newProxyInstance(getClass().getClassLoader(),
                             new Class<?>[]{XposedInterface.HookBuilder.class}, (builder, operation, values) -> {
                                 if (operation.getName().equals("intercept")) {
+                                    if (rejectStopHook && executable.equals(host.media.cleanupPlayer4)) return null;
                                     hooks.put(executable, (XposedInterface.Hooker) values[0]);
                                     return Proxy.newProxyInstance(getClass().getClassLoader(),
-                                            new Class<?>[]{XposedInterface.HookHandle.class}, (handle, action, parameters) -> null);
+                                            new Class<?>[]{XposedInterface.HookHandle.class}, (handle, action, parameters) -> {
+                                                if (action.getName().equals("unhook")) hooks.remove(executable);
+                                                return null;
+                                            });
                                 }
                                 return builder;
                             });
@@ -72,15 +84,44 @@ final class AudioTimerHostTest {
         Field field = AudioSleepTimerHooks.class.getDeclaredField("agent");
         field.setAccessible(true);
         agent = (AudioSleepTimerAgent) field.get(adapter);
-        adapter.install();
+        installed = adapter.install();
+    }
+
+    private static void unbind(Object members, String name) throws ReflectiveOperationException {
+        Field field = members.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(members, null);
     }
 
     static void run() {
         try {
+            installationPaths();
             new AudioTimerHostTest().exercise();
         } catch (Throwable failure) {
             throw new AssertionError("音频宿主接入回归失败", failure);
         }
+    }
+
+    private static void installationPaths() throws Throwable {
+        AudioTimerHostTest direct = new AudioTimerHostTest(true, false, false);
+        TestMain.check("audio: direct options entry works without a recognized constructor or show hook",
+                direct.installed && direct.hooks.containsKey(AudioTimerMenu.findOptionsBuilder(direct.host)));
+
+        AudioTimerHostTest rejected = new AudioTimerHostTest(false, false, true);
+        TestMain.check("audio: rejected canonical stop hook rolls back installation despite a short overload",
+                !rejected.installed && rejected.hooks.isEmpty());
+
+        AudioTimerHostTest shortStop = new AudioTimerHostTest(false, true, false);
+        Message song = new Message();
+        shortStop.play(song);
+        shortStop.agent.arm(10);
+        TestMain.check("audio: short-cleanup fixture starts with an armed timer",
+                shortStop.installed && shortStop.agent.isArmed());
+        // Some hosts release the player before cleanup; no final delegate callback is guaranteed.
+        shortStop.controller.audioPlayer = null;
+        shortStop.call(shortStop.controller, "cleanupPlayer", new Class<?>[]{boolean.class, boolean.class}, true, true);
+        TestMain.check("audio: standalone two-argument cleanup cancels before another song starts",
+                !shortStop.agent.isArmed() && shortStop.controller.playingMessageObject == null);
     }
 
     private void exercise() throws Throwable {
@@ -280,6 +321,9 @@ final class AudioTimerHostTest {
             audioPlayer = test.new Player();
             isPaused = false;
             return true;
+        }
+        void cleanupPlayer(boolean notify, boolean stopService) throws Throwable {
+            cleanupPlayer(notify, stopService, false, false);
         }
         void cleanupPlayer(boolean notify, boolean stopService, boolean voiceEnd, boolean transfer) throws Throwable {
             playingMessageObject = null;

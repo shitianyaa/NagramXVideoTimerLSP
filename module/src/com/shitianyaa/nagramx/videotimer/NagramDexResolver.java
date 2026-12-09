@@ -40,6 +40,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * 基于 DexKit 求解官网 Nagram 的混淆类、方法与字段布局。
@@ -65,6 +66,27 @@ final class NagramDexResolver {
             return null;
         }
         return profile;
+    }
+
+    // Pause and seek notify by account; video state asks the account's FileLoader.
+    // Only independent, unambiguous reads that agree can identify the account.
+    static <T> T selectAccountField(List<T> pause, List<T> seek, List<T> video) {
+        if (pause.size() > 1 || seek.size() > 1) return null;
+        if (!pause.isEmpty() && !seek.isEmpty()) {
+            return pause.get(0).equals(seek.get(0)) ? pause.get(0) : null;
+        }
+        List<T> audio = pause.isEmpty() ? seek : pause;
+        return audio.size() == 1 && video.size() == 1 && audio.get(0).equals(video.get(0)) ? audio.get(0) : null;
+    }
+
+    static <T> List<T> documentGetterCandidates(List<T> getters, Predicate<T> calledByPlay, Predicate<T> calledByVideo) {
+        if (getters.size() < 2) return getters;
+        List<T> played = new ArrayList<>(getters);
+        played.removeIf(calledByPlay.negate());
+        if (!played.isEmpty()) return played;
+        List<T> video = new ArrayList<>(getters);
+        video.removeIf(calledByVideo.negate());
+        return video;
     }
 
     private static boolean resolveCoreAndControllerClasses(ResolverState s) {
@@ -732,11 +754,6 @@ final class NagramDexResolver {
         List<MethodData> documentGetters = s.methods(mo, m -> !s.isStatic(m)
                 && m.getParamCount() == 0 && "org.telegram.tgnet.TLRPC$Document".equals(m.getReturnTypeName())
                 && s.invokesMethod(m, moDocSt));
-        List<MethodData> controllerGetters = new ArrayList<>(documentGetters);
-        if (controllerGetters.size() > 1 && mcUpdateVideoState != null) {
-            controllerGetters.removeIf(m -> !s.invokesMethod(mcUpdateVideoState, m));
-        }
-        s.putMethod("mo.getDocument", s.unique(controllerGetters, "mo.getDocument"));
         MethodData moVidDoc = s.unique(s.methods(mo, m -> s.isStatic(m)
                 && m.getParamTypeNames().equals(Collections.singletonList("org.telegram.tgnet.TLRPC$Document"))
                 && "boolean".equals(m.getReturnTypeName()) && s.usingStrings(m).contains("video/x-matroska")), "mo.isVideoDoc");
@@ -832,6 +849,10 @@ final class NagramDexResolver {
                 && m.getParamTypeNames().equals(Collections.singletonList(mo.getName()))
                 && "boolean".equals(m.getReturnTypeName())
                 && s.invokesMethod(m, moMusic) && s.invokesMethod(m, moVidSt)), "mc.playMessage"));
+        // getDocument and its fast variant can call the same static helper. Prefer
+        // the getter used in normal playback; the video callback is only a fallback.
+        s.putMethod("mo.getDocument", s.unique(documentGetterCandidates(documentGetters,
+                m -> s.invokesMethod(mcPlay, m), m -> s.invokesMethod(mcUpdateVideoState, m)), "mo.getDocument"));
         MethodData mcPause = s.putMethod("mc.pauseMessage", s.unique(s.methods(mc, m -> !s.isStatic(m)
                 && m.getParamTypeNames().equals(Arrays.asList(mo.getName(), "boolean"))
                 && "boolean".equals(m.getReturnTypeName()) && s.invokesMethod(m, vpPause)), "mc.pauseMessage"));
@@ -962,9 +983,12 @@ final class NagramDexResolver {
                 if (s.readsField(mcUpdateVideoState, bf2)) s.putField("mc.playerWasReady", bf2);
                 else if (mcSetTv != null && s.writesField(mcSetTv, bf2)) s.putField("mc.currentAspectRatioReady", bf2);
             }
-            s.putField("mo.currentAccount",
-                    s.unique(s.readFieldsOf(mcUpdateVideoState, mo.getName(), "int"), "mo.currentAccount"));
         }
+        ClassData accountNotifications = s.getClass(NagramDexProfile.KEY_NC);
+        s.putField("mo.currentAccount", selectAccountField(
+                s.accountReads(mcPause, mo, accountNotifications),
+                s.accountReads(mcSeek, mo, accountNotifications),
+                s.accountReads(mcUpdateVideoState, mo, s.getClass(NagramDexProfile.KEY_FL))));
         if (mcClean4 != null) {
             List<FieldData> goingList = new ArrayList<>();
             for (FieldData f : s.readFieldsOf(mcClean4, mc.getName(), mo.getName())) {
@@ -1944,7 +1968,8 @@ final class NagramDexResolver {
             if (m != null) {
                 List<String> params = new ArrayList<>();
                 for (String p : m.getParamTypeNames()) params.add(NagramDexProfile.toJavaTypeName(p));
-                methods.put(key, new NagramDexProfile.MethodSpec(m.getDeclaredClassName(), m.getName(), params));
+                methods.put(key, new NagramDexProfile.MethodSpec(m.getDeclaredClassName(), m.getName(), params,
+                        NagramDexProfile.toJavaTypeName(m.getReturnTypeName())));
             }
             return m;
         }
@@ -1967,9 +1992,10 @@ final class NagramDexResolver {
         }
 
         MethodData getMethodBySpec(ClassData owner, NagramDexProfile.MethodSpec spec) {
-            if (owner == null || spec == null) return null;
+            if (owner == null || spec == null || !owner.getName().equals(spec.className)) return null;
             for (MethodData m : owner.getMethods()) {
-                if (!m.getName().equals(spec.methodName) || m.getParamCount() != spec.paramTypes.size()) continue;
+                if (!m.getName().equals(spec.methodName) || m.getParamCount() != spec.paramTypes.size()
+                        || !NagramDexProfile.toJavaTypeName(m.getReturnTypeName()).equals(spec.returnType)) continue;
                 boolean match = true;
                 for (int i = 0; i < spec.paramTypes.size(); i++) {
                     if (!NagramDexProfile.toJavaTypeName(m.getParamTypeNames().get(i)).equals(spec.paramTypes.get(i))) {
@@ -2128,7 +2154,7 @@ final class NagramDexResolver {
         }
 
         boolean invokesMethod(MethodData m, MethodData target) {
-            if (target == null) return false;
+            if (m == null || target == null) return false;
             String tc = target.getDeclaredClassName();
             String tn = target.getName();
             List<String> tp = target.getParamTypeNames();
@@ -2234,6 +2260,21 @@ final class NagramDexResolver {
                 if (owner.equals(f.getDeclaredClassName()) && typeName.equals(f.getTypeName())) out.add(f);
             }
             return out;
+        }
+
+        List<FieldData> accountReads(MethodData method, ClassData message, ClassData service) {
+            if (method == null || service == null) return Collections.emptyList();
+            for (MethodData call : invokedMethods(method)) {
+                if (service.getName().equals(call.getDeclaredClassName())
+                        && service.getName().equals(call.getReturnTypeName())
+                        && call.getParamTypeNames().equals(Collections.singletonList("int"))
+                        && isStatic(call)) {
+                    List<FieldData> reads = readFieldsOf(method, message.getName(), "int");
+                    reads.removeIf(this::isStatic);
+                    return reads;
+                }
+            }
+            return Collections.emptyList();
         }
 
         List<FieldData> writeFieldsOf(MethodData m, String owner, String typeName) {

@@ -433,27 +433,48 @@ final class PlayerUiAgent {
             boolean paused = playback.isPaused();
             long position = playback.positionMs();
             float speed = host.playbackSpeedOf(player);
+            // Register before notifying the host; cleanup can synchronously dispatch a stop.
+            Runnable stopHandoff = () -> stopHandoffPlayer(photoViewer, player, finalTarget, playback);
+            if (!session.beginFullscreenHandoff(stopHandoff)) {
+                finish.accept(false);
+                return;
+            }
             boolean transferred = bridge.invokeVoid(controller, host.media.cleanupPlayer4, true, true, false, true);
-            // Some hosts retain this handle until adoption; losing it later means cleanup won.
+            // Some hosts clear their player reference during transfer, others retain it until adoption.
             boolean retained = playback.activePlayer() == player;
-            BooleanSupplier ownsController = () -> ownsHandoffController(playback, player, finalTarget, retained);
-            boolean opened = transferred && openPhoto(photoViewer, finalTarget, finalOpener, finalProvider);
+            BooleanSupplier ownsController = () -> session.ownsFullscreenHandoff(stopHandoff)
+                    && ownsHandoffController(playback, player, finalTarget, retained);
+            boolean opened = transferred && ownsController.getAsBoolean()
+                    && openPhoto(photoViewer, finalTarget, finalOpener, finalProvider);
+            if (!session.ownsFullscreenHandoff(stopHandoff)) {
+                // A stop inside a native call can run before the host publishes the injection slot.
+                stopUnadoptedPlayer(photoViewer, player, playback);
+                finish.accept(false);
+                return;
+            }
             Consumer<HandoffResult> finishHandoff = result -> {
-                if (result == HandoffResult.ADOPTED) {
-                    if (bridge.getField(controller, host.media.videoPlayerField) == player) {
-                        bridge.setField(controller, host.media.videoPlayerField, null);
+                boolean adopted = result == HandoffResult.ADOPTED && ownsController.getAsBoolean();
+                try {
+                    if (adopted) {
+                        if (bridge.getField(controller, host.media.videoPlayerField) == player) {
+                            bridge.setField(controller, host.media.videoPlayerField, null);
+                        }
+                        session.markBackgroundActive(false);
+                        restoreViewerPlayback(photoViewer, player, paused, speed);
+                        host.resetGoingToShowMessage(controller);
+                    } else if (result == HandoffResult.FAILED && ownsController.getAsBoolean()
+                            && (playback.activePlayer() == player
+                            || bridge.getField(photoViewer, "injectingVideoPlayer") == player
+                            || host.playerOf(photoViewer) == player)) {
+                        restoreBackgroundPlayback(photoViewer, player, finalTarget, playlist, position, paused, speed, playback,
+                                ownsController);
+                    } else if (session.ownsFullscreenHandoff(stopHandoff)) {
+                        clearPendingPlayer(photoViewer, player);
                     }
-                    session.markBackgroundActive(false);
-                    restoreViewerPlayback(photoViewer, player, paused, speed);
-                    host.resetGoingToShowMessage(controller);
-                } else if (result == HandoffResult.FAILED && (playback.activePlayer() == player
-                        || bridge.getField(photoViewer, "injectingVideoPlayer") == player || host.playerOf(photoViewer) == player)) {
-                    restoreBackgroundPlayback(photoViewer, player, finalTarget, playlist, position, paused, speed, playback,
-                            ownsController);
-                } else {
-                    clearPendingPlayer(photoViewer, player);
+                } finally {
+                    session.completeFullscreenHandoff(stopHandoff);
+                    finish.accept(adopted);
                 }
-                finish.accept(result == HandoffResult.ADOPTED);
             };
             awaitViewerPlayer(photoViewer, player, finalTarget, ownsController, false,
                     opened ? FULLSCREEN_HANDOFF_CHECKS : 0, finishHandoff);
@@ -502,9 +523,27 @@ final class PlayerUiAgent {
         }
     }
 
-    private void clearPendingPlayer(Object viewer, Object player) {
-        if (bridge.getField(viewer, "injectingVideoPlayer") == player) {
-            bridge.setField(viewer, "injectingVideoPlayer", null);
+    private boolean clearPendingPlayer(Object viewer, Object player) {
+        return bridge.getField(viewer, "injectingVideoPlayer") == player
+                && bridge.setField(viewer, "injectingVideoPlayer", null);
+    }
+
+    private void stopHandoffPlayer(Object viewer, Object player, Object target, MediaControllerAgent playback) {
+        if (host.playerOf(viewer) != player) {
+            stopUnadoptedPlayer(viewer, player, playback);
+            return;
+        }
+        // The host can consume the slot before our poll. Confirm both the player and its message.
+        if (!sameMessage(host.messageOf(viewer), target)) return;
+        clearPendingPlayer(viewer, player);
+        bridge.setField(viewer, host.photo.manuallyPausedField, true);
+        bridge.invoke(player, host.player.pause);
+    }
+
+    private void stopUnadoptedPlayer(Object viewer, Object player, MediaControllerAgent playback) {
+        if (clearPendingPlayer(viewer, player) && playback.activePlayer() != player && host.playerOf(viewer) != player) {
+            // If the controller already dropped the reference, host cleanup cannot stop this player.
+            bridge.invoke(player, host.player.pause);
         }
     }
 
