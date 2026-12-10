@@ -422,6 +422,7 @@ final class NagramXHooks {
                 if (snapshot != null && !snapshot.isEmpty()) {
                     media.applyPlaylist(chain.getThisObject(), snapshot, target);
                 }
+                listen.onHostPlaylistChanged();
             } else {
                 Xp.log("视频换轨失败，保留定时设置等待再次播放");
                 session.markBackgroundActive(false);

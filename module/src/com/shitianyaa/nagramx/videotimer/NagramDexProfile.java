@@ -31,7 +31,7 @@ import java.util.zip.ZipFile;
  * 不因单一辅助 UI/回调缺失而整体拒载。</p>
  */
 final class NagramDexProfile {
-    static final String RULE_VERSION = "10";
+    static final String RULE_VERSION = "11";
     private static final String CACHE_PATH = "cache/nagramx-video-timer/nagram-dex.properties";
     private static final String CLASS_PREFIX = "c.";
     private static final String METHOD_PREFIX = "m.";

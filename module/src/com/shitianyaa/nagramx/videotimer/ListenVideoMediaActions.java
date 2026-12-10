@@ -46,7 +46,7 @@ final class ListenVideoMediaActions {
             PlaybackState updated = new PlaybackState.Builder(original).setActions(actions).build();
             return chain.proceed(new Object[]{updated});
         }) != null) {
-            listen.setQueueChangedListener(this::refresh);
+            listen.addQueueChangedListener(this::refresh);
         }
     }
 

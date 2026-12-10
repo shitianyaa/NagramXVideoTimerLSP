@@ -1864,22 +1864,24 @@ final class NagramDexResolver {
                     && s.invokesDescriptorOnClass(m, nc.getName(), "(java.lang.Object[],int,boolean)void")), "nc.postNotificationName"));
 
             if (mdc != null) {
-                MethodData ncMdlMethod = null;
+                String pageResponse = "org.telegram.tgnet.TLRPC$messages_Messages";
+                Set<FieldData> pageEvents = new HashSet<>();
                 for (ClassData rCls : s.dex.findClass(FindClass.create()
                         .matcher(ClassMatcher.create().addInterface(Runnable.class.getName()).addFieldForType(mdc.getName())))) {
                     for (MethodData m : rCls.getMethods()) {
                         if (m.getParamCount() == 0 && "void".equals(m.getReturnTypeName())
-                                && s.readsNamedField(m, "org.telegram.tgnet.TLRPC$messages_Messages", "users")
-                                && s.readsNamedField(m, "org.telegram.tgnet.TLRPC$messages_Messages", "chats")) {
-                            ncMdlMethod = m;
-                            break;
+                                && s.readsNamedField(m, pageResponse, "users")
+                                && s.readsNamedField(m, pageResponse, "chats")
+                                && s.readsNamedField(m, pageResponse, "count")
+                                && s.invokes(m, nc.getName(), null, "(int,java.lang.Object[])void")) {
+                            // Earlier media callbacks can read users and chats without posting a page.
+                            for (FieldData field : s.readFieldsOf(m, nc.getName(), "int")) {
+                                if (s.isStatic(field)) pageEvents.add(field);
+                            }
                         }
                     }
-                    if (ncMdlMethod != null) break;
                 }
-                if (ncMdlMethod != null) {
-                    s.putField("nc.mediaDidLoad", s.unique(s.readFieldsOf(ncMdlMethod, nc.getName(), "int"), "nc.mediaDidLoad"));
-                }
+                s.putField("nc.mediaDidLoad", s.unique(new ArrayList<>(pageEvents), "nc.mediaDidLoad"));
             }
             if (mcPause != null) {
                 s.putField("nc.messagePlayingPlayStateChanged", s.unique(s.readFieldsOf(mcPause, nc.getName(), "int"), "nc.messagePlayingPlayStateChanged"));

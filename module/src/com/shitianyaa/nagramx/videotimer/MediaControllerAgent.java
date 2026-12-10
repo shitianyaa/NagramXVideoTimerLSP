@@ -126,11 +126,20 @@ final class MediaControllerAgent {
 
     boolean play(Object message) {
         Object controller = controller();
-        if (controller == null || media.playMessage == null) return false;
+        if (controller == null || media.playMessage == null) {
+            logger.log("视频播放请求不可用：message=" + host.messageIdOf(message)
+                    + ", controller=" + (controller != null) + ", method=" + (media.playMessage != null), null);
+            return false;
+        }
         Object res = media.playMessage.getParameterCount() == 1
                 ? bridge.invoke(controller, media.playMessage, message)
                 : bridge.invoke(controller, media.playMessage, message, false);
-        return Boolean.TRUE.equals(res);
+        boolean accepted = Boolean.TRUE.equals(res);
+        if (!accepted) {
+            logger.log("视频播放请求未建立会话：message=" + host.messageIdOf(message)
+                    + ", downloading=" + isDownloading() + ", activePlayer=" + (activePlayer() != null), null);
+        }
+        return accepted;
     }
 
     boolean seek(Object message, float fraction) {
@@ -144,6 +153,30 @@ final class MediaControllerAgent {
             return bridge.invokeVoid(controller, seek, message, fraction);
         }
         return Boolean.TRUE.equals(bridge.invoke(controller, seek, message, fraction));
+    }
+
+    boolean hasSeekTimeline(Object expectedPlayer, long expectedDuration) {
+        if (expectedPlayer == null || activePlayer() != expectedPlayer || expectedDuration <= 0L) return false;
+        long duration = playerDurationMs(expectedPlayer);
+        return duration > 0L && Math.abs(duration - expectedDuration) <= 1_000L;
+    }
+
+    long readSeekPlaybackHead(Object expectedPlayer) {
+        if (expectedPlayer == null || activePlayer() != expectedPlayer) return TIME_UNSET;
+        Object position = bridge.invoke(expectedPlayer, player.getCurrentPosition);
+        return position instanceof Number ? ((Number) position).longValue() : TIME_UNSET;
+    }
+
+    boolean seekPlaybackHead(Object expectedPlayer, long expectedDuration, long targetMs) {
+        Method direct = player.seekTo;
+        if (direct == null || !hasSeekTimeline(expectedPlayer, expectedDuration)
+                || host.playbackStateOf(expectedPlayer) != EXO_STATE_READY
+                || targetMs < 0L || targetMs > playerDurationMs(expectedPlayer)) return false;
+        if (direct.getReturnType() == void.class) {
+            return bridge.invokeVoid(expectedPlayer, direct, targetMs);
+        }
+        return direct.getReturnType() == boolean.class
+                && Boolean.TRUE.equals(bridge.invoke(expectedPlayer, direct, targetMs));
     }
 
     boolean startBackgroundPlayback(

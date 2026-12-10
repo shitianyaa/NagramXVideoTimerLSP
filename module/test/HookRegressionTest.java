@@ -478,6 +478,82 @@ final class HookRegressionTest {
         return results;
     }
 
+    private Object[] beginLongVideoHandoff(MessageObject selected, MessageObject adjacent) throws Exception {
+        start(selected, adjacent);
+        attachLaunchActivity();
+        VideoPlayer player = controller.videoPlayer;
+        player.position = 4_481_000L;
+        player.duration = 5_434_000L;
+        player.speed = 1.5f;
+        player.playing = false;
+        controller.isPaused = true;
+        PhotoViewer.instance.deferAdoption = true;
+        PlayerUiAgent ui = new PlayerUiAgent(host, session, new HostStrings(host.bridge, (m, t) -> {}), (m, t) -> {});
+        List<Boolean> results = new ArrayList<>();
+        TestMain.check("长视频转交开启且等待原生接管",
+                ui.openInFullscreen(selected, results::add) && results.isEmpty()
+                        && PhotoViewer.instance.injectingVideoPlayer == player);
+        return new Object[]{player, results};
+    }
+
+    private static void verifyReturnToVideoTimeline() throws Throwable {
+        MessageObject selected = new MessageObject(151);
+        MessageObject shortClip = new MessageObject(152);
+
+        HookRegressionTest reset = new HookRegressionTest();
+        Object[] data = reset.beginLongVideoHandoff(selected, shortClip);
+        VideoPlayer player = (VideoPlayer) data[0];
+        PhotoViewer viewer = PhotoViewer.instance;
+        viewer.adoptPendingPlayer();
+        player.position = 12_000L;
+        android.os.Handler.runPendingReopens();
+        TestMain.check("同一长视频在原生接管重置进度后恢复 1:14:41",
+                data[1].equals(Collections.singletonList(true)) && viewer.videoPlayer == player
+                        && viewer.currentMessageObject == selected && player.position == 4_481_000L
+                        && player.lastSeek == 4_481_000L && viewer.manuallyPaused && !player.playing
+                        && player.speed == 1.5f);
+
+        HookRegressionTest jumpedAhead = new HookRegressionTest();
+        data = jumpedAhead.beginLongVideoHandoff(selected, shortClip);
+        player = (VideoPlayer) data[0];
+        viewer = PhotoViewer.instance;
+        viewer.adoptPendingPlayer();
+        player.position = 4_920_000L;
+        android.os.Handler.runPendingReopens();
+        TestMain.check("原生接管错误前跳后按实际播放头恢复，不把时间轴上的任意更大值当成功",
+                data[1].equals(Collections.singletonList(true)) && viewer.videoPlayer == player
+                        && player.position == 4_481_000L && player.lastSeek == 4_481_000L
+                        && viewer.manuallyPaused && !player.playing);
+
+        HookRegressionTest reused = new HookRegressionTest();
+        data = reused.beginLongVideoHandoff(selected, shortClip);
+        player = (VideoPlayer) data[0];
+        viewer = PhotoViewer.instance;
+        viewer.adoptPendingPlayer();
+        player.duration = 12_000L;
+        player.position = 12_000L;
+        player.playing = true;
+        android.os.Handler.runPendingReopens();
+        TestMain.check("同一播放器已变成 12 秒时间线时拒绝接管且不改它的播放状态",
+                data[1].equals(Collections.singletonList(false)) && viewer.videoPlayer == player
+                        && viewer.visible && player.position == 12_000L && player.lastSeek == -1L
+                        && player.playing && player.pauseCalls == 0 && viewer.closeCount == 0);
+
+        HookRegressionTest replaced = new HookRegressionTest();
+        data = replaced.beginLongVideoHandoff(selected, shortClip);
+        viewer = PhotoViewer.instance;
+        VideoPlayer shortPlayer = new VideoPlayer();
+        shortPlayer.duration = 12_000L;
+        shortPlayer.position = 12_000L;
+        viewer.currentMessageObject = shortClip;
+        viewer.videoPlayer = shortPlayer;
+        android.os.Handler.runPendingReopens();
+        TestMain.check("短视频已经由宿主打开时不接受回调、不关闭页面也不跳转短视频",
+                data[1].equals(Collections.singletonList(false)) && viewer.currentMessageObject == shortClip
+                        && viewer.videoPlayer == shortPlayer && viewer.visible && shortPlayer.lastSeek == -1L
+                        && shortPlayer.pauseCalls == 0 && viewer.closeCount == 0);
+    }
+
     private static void verifyCancelledHandoffs() throws Throwable {
         MessageObject first = new MessageObject(51);
         MessageObject second = new MessageObject(52);
@@ -577,6 +653,19 @@ final class HookRegressionTest {
                         && stopped.controller.playingMessageObject == song && stopped.controller.videoPlayer == songPlayer
                         && songPlayer != null && songPlayer.playing && !songPlayer.released);
 
+        HookRegressionTest buffering = new HookRegressionTest(false, r8Host);
+        buffering.controller.dropPlayerOnFullscreen = true;
+        results = buffering.beginPendingHandoff(first, next);
+        viewer = PhotoViewer.instance;
+        viewer.adoptPendingPlayer();
+        VideoPlayer transitioning = viewer.videoPlayer;
+        transitioning.duration = MediaControllerAgent.TIME_UNSET;
+        buffering.controller.cleanupPlayer(true, true);
+        android.os.Handler.runPendingReopens();
+        TestMain.check(hostName + "原视频交接后时长暂不可读也能立即停止",
+                results.equals(Collections.singletonList(false))
+                        && !transitioning.playing && transitioning.pauseCalls == 1 && viewer.manuallyPaused);
+
         HookRegressionTest replaced = new HookRegressionTest(false, r8Host);
         replaced.controller.dropPlayerOnFullscreen = true;
         results = replaced.beginPendingHandoff(first, next);
@@ -652,6 +741,7 @@ final class HookRegressionTest {
     static void run() {
         try {
             verifyCancelledHandoffs();
+            verifyReturnToVideoTimeline();
             verifyStopAfterViewerAdoption(false);
             verifyStopAfterViewerAdoption(true);
             verifyRequiredVideoHooks();
@@ -1161,6 +1251,8 @@ class VideoPlayer {
     int getPlaybackState() { return state; }
     long getDuration() { return duration; }
     long getCurrentPosition() { return position; }
+    long lastSeek = -1L;
+    void seekTo(long timeMs) { lastSeek = timeMs; position = timeMs; }
     float getPlaybackSpeed() { return speed; }
     void setPlaybackSpeed(float speed) { this.speed = speed; }
     void setDelegate(Object delegate) { this.delegate = delegate; }

@@ -247,7 +247,8 @@ final class HostListenControls {
         });
         Method pressMethod = bridge.findMethod(delegate, "onSeekBarPressed", 1, method ->
                 method.getReturnType() == void.class && method.getParameterTypes()[0] == boolean.class);
-        boolean stopFirst = dragMethod != null && dragMethod.getParameterTypes()[0] == boolean.class;
+        if (dragMethod == null) return hidden();
+        boolean stopFirst = dragMethod.getParameterTypes()[0] == boolean.class;
         Object callback = Proxy.newProxyInstance(delegate.getClassLoader(), new Class<?>[]{delegate}, (proxy, method, args) -> {
             String name = method.getName();
             if ("equals".equals(name)) return proxy == args[0];
@@ -263,7 +264,7 @@ final class HostListenControls {
             if (method.getReturnType() == int.class) return 0;
             return null;
         });
-        bridge.invoke(view, setter, callback);
+        if (!bridge.invokeVoid(view, setter, callback)) return hidden();
         bridge.invokeNamed(view, "setReportChanges", true);
         bridge.invokeNamed(view, "setLineWidth", 4);
         bridge.invokeNamed(view, "setOuterColor", theme.color("player_progress", accent));

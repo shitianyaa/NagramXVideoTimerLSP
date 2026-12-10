@@ -22,18 +22,22 @@ import android.widget.Toast;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.util.function.BooleanSupplier;
 
 final class ListenVideoPage {
     private static final long PLAYING_UPDATE_MS = 80L;
     private static final long PAUSED_UPDATE_MS = 350L;
     private static final long SEEK_LOCK_MS = 650L;
     private static final long SEEK_TOLERANCE_MS = 250L;
+    private static final long SEEK_READBACK_INTERVAL_MS = 350L;
+    private static final int SEEK_READBACK_LIMIT = 4;
     private static final int CONTROL_SIZE_DP = 48;
 
     private final Activity activity;
     private final ListenVideoAgent player;
     private final HostTheme theme;
     private final HostStrings strings;
+    private final HostBridge.Logger logger;
     private final VideoPlaylistSheet playlist;
     private final Dialog dialog;
     private final LinearLayout body;
@@ -52,6 +56,7 @@ final class ListenVideoPage {
     private int appliedWidthPx;
     private int appliedHeightPx;
     private final View coverThumbnail;
+    private final ThumbnailLoadingDrawable coverPlaceholder;
     private final TextView title;
     private final TextView elapsed;
     private final TextView timerRemaining;
@@ -67,6 +72,10 @@ final class ListenVideoPage {
     private final Runnable update = this::refresh;
     private Object displayed;
     private Object seeking;
+    private Object seekingPlayer;
+    private SeekOwner releasedSeek;
+    private boolean dispatchingSeekCancel;
+    private SeekReadback pendingSeek;
     private Object seekLockMessage;
     private long seekLockPositionMs;
     private long seekLockUntilMs;
@@ -74,6 +83,7 @@ final class ListenVideoPage {
     private Boolean displayedPaused;
     private Boolean displayedCanPrev;
     private Boolean displayedCanNext;
+    private Boolean displayedDownloading;
     private String displayedTimer;
     private boolean opened;
     private boolean openingVideo;
@@ -84,6 +94,7 @@ final class ListenVideoPage {
         this.player = player;
         this.theme = theme;
         this.strings = strings;
+        this.logger = logger != null ? logger : (message, failure) -> {};
         bridge = host.bridge;
         Object drawable = bridge.newInstance("org.telegram.ui.Components.PlayPauseDrawable", 28);
         playIcon = drawable instanceof Drawable
@@ -119,6 +130,7 @@ final class ListenVideoPage {
         bridge.invokeNamed(dialog, "setUseLightStatusBar", false);
         dialog.setOnDismissListener(d -> {
             main.removeCallbacks(update);
+            cancelSeekReadback();
             cancelRunningAnimations();
             player.pageClosed(this);
         });
@@ -238,6 +250,7 @@ final class ListenVideoPage {
         cover.setClipToOutline(true);
         int coverHeight = computeCoverHeight(landscape, widthPx, heightPx, dp(180), dp(110), dp(340));
         coverThumbnail = playlist.createThumbnail(activity, 12);
+        coverPlaceholder = new ThumbnailLoadingDrawable(coverThumbnail, secondary, 28, bridge);
         playlist.prepareCover(coverThumbnail);
         cover.addView(coverThumbnail, new FrameLayout.LayoutParams(-1, -1));
         View coverBorder = new View(activity);
@@ -289,7 +302,9 @@ final class ListenVideoPage {
                         parent.requestDisallowInterceptTouchEvent(true);
                     }
                 }
-                boolean handled = super.dispatchTouchEvent(event);
+                boolean handled = action == MotionEvent.ACTION_CANCEL
+                        ? dispatchSeekCancel(() -> super.dispatchTouchEvent(event))
+                        : super.dispatchTouchEvent(event);
                 if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
                         || (action == MotionEvent.ACTION_DOWN && !handled)) {
                     onSeekPressed(false);
@@ -372,11 +387,11 @@ final class ListenVideoPage {
     boolean isShowing() { return dialog.isShowing(); }
 
     private void watch() {
-        if (openingVideo) {
-            return;
-        }
+        Object clicked = displayed;
+        if (openingVideo || clicked == null) return;
+        cancelSeekReadback();
         openingVideo = true;
-        player.watch(success -> {
+        player.watch(clicked, success -> {
             openingVideo = false;
             if (!dialog.isShowing()) {
                 return;
@@ -407,12 +422,17 @@ final class ListenVideoPage {
             }
             displayed = message;
             updateTrackTitle(playlist.title(activity, message), animateTrack);
-            playlist.bindThumbnail(coverThumbnail, message, true);
+            coverPlaceholder.setLoading(playlist.bindThumbnail(coverThumbnail, message, true, coverPlaceholder));
             if (opened) preloadAdjacentCovers();
         }
         long duration = player.duration();
         long position = player.position();
         boolean downloading = player.isDownloading();
+        if (displayedDownloading == null || displayedDownloading != downloading) {
+            logger.log("听视频状态：message=" + player.messageId(message) + ", downloading=" + downloading
+                    + ", duration=" + duration + ", position=" + position, null);
+            displayedDownloading = downloading;
+        }
         if (downloading) {
             seekLockMessage = null;
         }
@@ -577,21 +597,49 @@ final class ListenVideoPage {
     }
 
     void onSeekPressed(boolean pressed) {
+        if (dispatchingSeekCancel) return;
         if (pressed && seeking == null) {
+            cancelSeekReadback();
+            releasedSeek = null;
             seeking = player.current();
+            seekingPlayer = player.seekPlayer();
         } else if (!pressed && seeking != null) {
+            // Some hosts send the release callback before the final fraction.
+            releasedSeek = new SeekOwner(seeking, seekingPlayer);
             seeking = null;
+            seekingPlayer = null;
+            requestRefresh();
+        }
+    }
+
+    boolean dispatchSeekCancel(BooleanSupplier dispatch) {
+        seeking = null;
+        seekingPlayer = null;
+        releasedSeek = null;
+        dispatchingSeekCancel = true;
+        try {
+            return dispatch.getAsBoolean();
+        } finally {
+            dispatchingSeekCancel = false;
             requestRefresh();
         }
     }
 
     void onSeekDrag(boolean finished, float fraction) {
+        if (dispatchingSeekCancel) return;
+        Object gestureMessage = seeking != null ? seeking : releasedSeek == null ? null : releasedSeek.message;
+        Object gesturePlayer = seeking != null ? seekingPlayer : releasedSeek == null ? null : releasedSeek.player;
         if (finished) {
+            seeking = null;
+            seekingPlayer = null;
+            releasedSeek = null;
             requestRefresh();
         }
         Object message = player.current();
-        if (openingVideo || message == null || player.isDownloading() || !Float.isFinite(fraction)
-                || (seeking != null && !player.sameMessage(seeking, message))) {
+        Object targetPlayer = player.seekPlayer();
+        if (openingVideo || message == null || targetPlayer == null
+                || player.isDownloading() || !Float.isFinite(fraction)
+                || (gestureMessage != null && (!player.sameMessage(gestureMessage, message) || gesturePlayer != targetPlayer))) {
             return;
         }
         long duration = player.duration();
@@ -602,15 +650,95 @@ final class ListenVideoPage {
             elapsed.setText(time(targetMs));
             return;
         }
+        cancelSeekReadback();
         seekLockMessage = null;
         if (!player.seek(message, bounded)) {
-            Toast.makeText(activity, strings.get(activity, "ListenVideoSeekFailed"), Toast.LENGTH_SHORT).show();
+            showSeekFailure();
             return;
         }
         seekLockMessage = message;
         seekLockPositionMs = targetMs;
         seekLockUntilMs = SystemClock.elapsedRealtime() + SEEK_LOCK_MS;
+        SeekReadback readback = new SeekReadback(new SeekOwner(message, targetPlayer), duration, targetMs);
+        pendingSeek = readback;
+        if (!main.postDelayed(readback, SEEK_LOCK_MS)) pendingSeek = null;
         HostTheme.tickHaptic(progress);
+    }
+
+    private void showSeekFailure() {
+        if (activity != null && dialog != null && dialog.isShowing()) {
+            Toast.makeText(activity, strings.get(activity, "ListenVideoSeekFailed"), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void cancelSeekReadback() {
+        SeekReadback check = pendingSeek;
+        pendingSeek = null;
+        if (check != null) main.removeCallbacks(check);
+    }
+
+    private static final class SeekOwner {
+        final Object message;
+        final Object player;
+
+        SeekOwner(Object message, Object player) {
+            this.message = message;
+            this.player = player;
+        }
+    }
+
+    private final class SeekReadback implements Runnable {
+        private final SeekOwner owner;
+        private final long duration;
+        private final long target;
+        private long issuedAt = SystemClock.elapsedRealtime();
+        private int checks;
+        private boolean retried;
+
+        SeekReadback(SeekOwner owner, long duration, long target) {
+            this.owner = owner;
+            this.duration = duration;
+            this.target = target;
+        }
+
+        @Override public void run() {
+            if (pendingSeek != this) return;
+            if (!player.canReadSeek(owner.message, owner.player, duration)) {
+                pendingSeek = null;
+                return;
+            }
+            long position = player.readSeekHead(owner.player);
+            float speed = player.speed();
+            long playedMs = player.paused() ? 0L : (long) (Math.max(0L, SystemClock.elapsedRealtime() - issuedAt)
+                    * (Float.isFinite(speed) ? Math.max(1f, speed) : 1f));
+            if (position >= 0L && position >= target - SEEK_TOLERANCE_MS
+                    && position <= target + SEEK_TOLERANCE_MS + playedMs) {
+                pendingSeek = null;
+                return;
+            }
+            if (++checks >= SEEK_READBACK_LIMIT) {
+                failed();
+                return;
+            }
+            // A void host call may return normally without moving the playhead. Do not send a
+            // duplicate while ExoPlayer is buffering, or retry more than once for the same gesture.
+            if (!retried && position >= 0L && player.isSeekPlayerReady(owner.player)) {
+                retried = true;
+                issuedAt = SystemClock.elapsedRealtime();
+                if (!player.seekPlaybackHead(owner.message, owner.player, duration, target)) {
+                    failed();
+                    return;
+                }
+            }
+            if (!main.postDelayed(this, SEEK_READBACK_INTERVAL_MS)) failed();
+        }
+
+        private void failed() {
+            pendingSeek = null;
+            seekLockMessage = null;
+            showSeekFailure();
+            requestRefresh();
+        }
     }
 
     private void requestRefresh() {
