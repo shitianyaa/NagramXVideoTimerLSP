@@ -15,6 +15,9 @@ import android.view.animation.Interpolator;
 import android.view.animation.PathInterpolator;
 import android.widget.ScrollView;
 
+import com.shitianyaa.nagramx.videotimer.core.Xp;
+
+import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -35,7 +38,9 @@ final class HostTheme {
 
     private final HostBridge bridge;
     private final Class<?> themeClass;
+    private final Class<?> themeColorsClass;
     private final Class<?> androidUtilities;
+    private final Method getColorWithProvider;
     final Class<?> resourcesProviderClass;
 
     private Object darkProvider;
@@ -71,8 +76,11 @@ final class HostTheme {
     HostTheme(HostBridge bridge, HostBridge.Logger logger) {
         this.bridge = bridge;
         this.themeClass = bridge.loadClass("org.telegram.ui.ActionBar.Theme");
+        this.themeColorsClass = bridge.loadClass("org.telegram.ui.ActionBar.ThemeColors");
         this.androidUtilities = bridge.loadClass("org.telegram.messenger.AndroidUtilities");
         this.resourcesProviderClass = bridge.loadClass("org.telegram.ui.ActionBar.Theme$ResourcesProvider");
+        this.getColorWithProvider = resourcesProviderClass == null ? null
+                : bridge.findMethod(themeClass, "getColor", int.class, resourcesProviderClass);
     }
 
     synchronized Object getDarkProvider() {
@@ -92,19 +100,29 @@ final class HostTheme {
             keyCache.put(name, key);
             return key;
         }
+        if (themeColorsClass != null) {
+            Object fromTable = bridge.invokeStatic(themeColorsClass, "getIntKey", name);
+            if (fromTable instanceof Number) {
+                int key = ((Number) fromTable).intValue();
+                if (key >= 0) {
+                    keyCache.put(name, key);
+                    return key;
+                }
+            }
+        }
         return null;
     }
 
     int color(String name, int fallback) {
         Integer key = keyOf(name);
         if (key == null) return fallback;
-        Object actual = bridge.invokeStatic(themeClass, "getColor", key);
+        Object actual = currentThemeColor(key);
         return actual instanceof Number ? ((Number) actual).intValue() : fallback;
     }
 
     int activeColor(String name) {
         Integer key = keyOf(name);
-        Object actual = key == null ? null : bridge.invokeStatic(themeClass, "getColor", key);
+        Object actual = key == null ? null : currentThemeColor(key);
         return actual instanceof Number ? ((Number) actual).intValue() : color(name);
     }
 
@@ -120,7 +138,7 @@ final class HostTheme {
                 colorCache.put(name, c);
                 return c;
             }
-            Object fromTheme = bridge.invokeStatic(themeClass, "getColor", key);
+            Object fromTheme = currentThemeColor(key);
             if (fromTheme instanceof Number) {
                 int c = ((Number) fromTheme).intValue();
                 colorCache.put(name, c);
@@ -132,6 +150,11 @@ final class HostTheme {
         int c = def != null ? def : WHITE;
         colorCache.put(name, c);
         return c;
+    }
+
+    private Object currentThemeColor(int key) {
+        Object value = bridge.invokeStatic(themeClass, "getColor", key);
+        return value instanceof Number ? value : bridge.invoke(null, getColorWithProvider, key, null);
     }
 
     int dp(Context context, float value) {
@@ -235,7 +258,8 @@ final class HostTheme {
         if (view == null) return;
         try {
             view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-        } catch (Throwable ignored) {
+        } catch (RuntimeException e) {
+            Xp.log("按钮触感反馈失败", e);
         }
     }
 
@@ -243,7 +267,8 @@ final class HostTheme {
         if (view == null) return;
         try {
             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-        } catch (Throwable ignored) {
+        } catch (RuntimeException e) {
+            Xp.log("切换触感反馈失败", e);
         }
     }
 

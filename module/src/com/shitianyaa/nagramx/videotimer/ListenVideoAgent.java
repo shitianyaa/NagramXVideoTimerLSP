@@ -7,6 +7,7 @@ import android.view.View;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -28,6 +29,10 @@ final class ListenVideoAgent {
     private final HostBridge.Logger logger;
     private final TreeMap<Integer, Object> videos = new TreeMap<>();
     private final Set<Integer> failedVideos = new HashSet<>();
+    private List<Object> queueSnapshot = Collections.emptyList();
+    private boolean queueDirty = true;
+    private List<?> observedHostPlaylist;
+    private int observedHostPlaylistSize;
     private final SharedVideoMedia sharedMedia;
     private final Method nativeActive;
     private final Method getSpeed;
@@ -35,12 +40,13 @@ final class ListenVideoAgent {
     private Object origin;
     private Object closingViewer;
     private long topic;
-    private int oldestLoaded;
-    private boolean endOfMedia;
+    private final PageCursor olderMedia = new PageCursor(false);
+    private final PageCursor newerMedia = new PageCursor(true);
+    private long mediaGeneration;
     private boolean loadingMedia;
     private final List<Consumer<Boolean>> mediaCallbacks = new ArrayList<>();
+    private final List<Runnable> queueChangedListeners = new ArrayList<>();
     private ListenVideoPage page;
-    private Runnable queueChanged = () -> {};
 
     ListenVideoAgent(HostProfile host, MediaControllerAgent media, VideoBackgroundSession session,
                      HostTheme theme, HostStrings strings, PhotoViewerAgent photo, PlayerUiAgent playerUi,
@@ -54,20 +60,25 @@ final class ListenVideoAgent {
         this.photo = photo;
         this.playerUi = playerUi;
         this.logger = logger;
-        sharedMedia = new SharedVideoMedia(bridge, host.niagram1322);
+        sharedMedia = new SharedVideoMedia(bridge);
         Class<?> controller = host.mediaControllerClass;
         nativeActive = bridge.findMethod(controller, "isVideoBackgroundPlayback", 0);
-        getSpeed = bridge.findMethod(controller, host.niagram1322 ? "x" : "getPlaybackSpeed", 1,
+        getSpeed = bridge.findMethod(controller, "getPlaybackSpeed", 1,
                 m -> m.getParameterTypes()[0] == boolean.class && m.getReturnType() == float.class);
-        setSpeed = bridge.findMethod(controller, host.niagram1322 ? "o0" : "setPlaybackSpeed", 2, m ->
-                m.getParameterTypes()[host.niagram1322 ? 0 : 1] == float.class &&
-                        m.getParameterTypes()[host.niagram1322 ? 1 : 0] == boolean.class);
+        setSpeed = bridge.findMethod(controller, "setPlaybackSpeed", 2, m -> {
+            Class<?>[] p = m.getParameterTypes();
+            return (p[0] == boolean.class && p[1] == float.class)
+                    || (p[0] == float.class && p[1] == boolean.class);
+        });
     }
 
-    View addMenuItem(Object viewer, Activity activity, Object menu, Method addSubItem) {
+    View addMenuItem(Object viewer, Activity activity, Object menu) {
         String label = strings.get(activity, "ListenVideo");
-        Object item = bridge.invoke(menu, addSubItem, MENU_ID, 0, label);
-        if (!(item instanceof View)) return null;
+        Object item = bridge.invoke(menu, host.photo.addVideoMenuItem, MENU_ID, 0, label);
+        if (!(item instanceof View)) {
+            logger.log("PhotoViewer 听视频菜单添加失败", null);
+            return null;
+        }
         View view = (View) item;
         HostListenControls.applyMenuIcon(bridge, view, label,
                 ListenVideoIcons.listen(activity, 0xFFFAFAFA),
@@ -92,21 +103,25 @@ final class ListenVideoAgent {
             session.markBackgroundActive(true);
             if (Boolean.FALSE.equals(playing)) media.pausePlayback();
         } else {
-            photo.preservePlayerOnClose(viewer, shared);
-            if (!session.isBackgroundActive() || !sameMessage(target, media.playingMessage()) ||
+            if (!photo.preservePlayerOnClose(viewer, shared) || !sameMessage(target, media.playingMessage()) ||
                     host.playerOf(viewer) != null) return false;
         }
-        sharedMedia.clear();
+        origin = null;
         videoLoadingReset(viewer);
         origin = target;
         videos.clear();
         failedVideos.clear();
         merge(shared);
         videos.put(host.messageIdOf(target), target);
+        queueDirty = true;
+        List<Object> initialQueue = queue();
+        seedMediaCursors();
         if (host.canManagePlaylist()) {
-            media.applyPlaylist(media.controller(), queue(), target);
+            media.applyPlaylist(media.controller(), initialQueue, target);
         }
-        queueChanged.run();
+        notifyQueueChanged();
+        logger.log("听视频初始队列：size=" + initialQueue.size() + ", cursor=" + olderMedia.offset
+                + ", target=" + host.messageIdOf(target), null);
         if (open(activity, () -> closeSourceViewer(viewer, target))) return true;
         closeSourceViewer(viewer, target);
         return false;
@@ -123,20 +138,22 @@ final class ListenVideoAgent {
     }
 
     private void videoLoadingReset(Object viewer) {
+        mediaGeneration++;
+        sharedMedia.clear();
         Object value = bridge.getField(viewer, "topicId");
         topic = value instanceof Number ? ((Number) value).longValue() : 0L;
-        oldestLoaded = 0;
-        endOfMedia = false;
-        loadingMedia = false;
-        mediaCallbacks.clear();
+        olderMedia.reset(0);
+        newerMedia.reset(0);
+        observedHostPlaylist = null;
+        queueDirty = true;
+        finishMediaLoad(false);
     }
 
     void endSession() {
-        sharedMedia.clear();
         origin = null;
         videos.clear();
         failedVideos.clear();
-        finishMediaLoad(false);
+        videoLoadingReset(null);
     }
 
     boolean isClosingViewer(Object viewer) { return closingViewer == viewer; }
@@ -177,33 +194,72 @@ final class ListenVideoAgent {
         Object current = media.playingMessage();
         boolean active = nativeActive == null ? session.isBackgroundActive()
                 : Boolean.TRUE.equals(bridge.invoke(media.controller(), nativeActive));
-        return active && origin != null && sameConversation(origin, current) && host.isVideoMessage(current)
-                ? current : null;
+        // During an uncached start the controller may report downloading before it owns a player.
+        boolean downloading = media.isDownloading();
+        return (active || downloading) && origin != null && sameConversation(origin, current)
+                && host.isVideoMessage(current) ? current : null;
     }
 
     void pageClosed(ListenVideoPage closed) {
         if (page == closed) page = null;
     }
 
-    void setQueueChangedListener(Runnable listener) {
-        queueChanged = listener;
+    void addQueueChangedListener(Runnable listener) {
+        if (listener != null && !queueChangedListeners.contains(listener)) {
+            queueChangedListeners.add(listener);
+        }
+    }
+
+    void removeQueueChangedListener(Runnable listener) {
+        queueChangedListeners.remove(listener);
+    }
+
+    private void notifyQueueChanged() {
+        for (Runnable listener : new ArrayList<>(queueChangedListeners)) {
+            try {
+                listener.run();
+            } catch (Throwable error) {
+                logger.log("队列变更监听失败", error);
+            }
+        }
     }
 
     private void mergeHostPlaylist() {
-        Object playlist = bridge.getField(media.controller(), host.media.playlistField);
-        if (playlist instanceof List) merge((List<?>) playlist);
+        if (origin == null) return;
+        Object value = bridge.getField(media.controller(), host.media.playlistField);
+        if (!(value instanceof List)) {
+            observedHostPlaylist = null;
+            return;
+        }
+        List<?> playlist = (List<?>) value;
+        int size = playlist.size();
+        if (playlist == observedHostPlaylist && size == observedHostPlaylistSize) return;
+        merge(playlist);
+        observedHostPlaylist = playlist;
+        observedHostPlaylistSize = size;
+    }
+
+    void onHostPlaylistChanged() {
+        if (origin == null) return;
+        observedHostPlaylist = null;
+        mergeHostPlaylist();
+        if (queueDirty) notifyQueueChanged();
     }
 
     List<Object> queue() {
         mergeHostPlaylist();
-        return new ArrayList<>(videos.descendingMap().values());
+        if (queueDirty) {
+            queueSnapshot = Collections.unmodifiableList(new ArrayList<>(videos.descendingMap().values()));
+            queueDirty = false;
+        }
+        return queueSnapshot;
     }
 
     private void merge(List<?> items) {
         for (Object item : items) {
             if (sameConversation(origin, item) && eligible(item)) {
                 int id = host.messageIdOf(item);
-                if (id != 0) videos.putIfAbsent(id, item);
+                if (id != 0 && videos.putIfAbsent(id, item) == null) queueDirty = true;
             }
         }
     }
@@ -220,8 +276,16 @@ final class ListenVideoAgent {
                 && (!(messageTtl instanceof Number) || ((Number) messageTtl).intValue() <= 0);
     }
 
+    /** The viewer can seed a sparse list, so check both sides of its oldest server message. */
+    void seedMediaCursors() {
+        Integer oldest = videos.ceilingKey(1);
+        int anchor = oldest == null ? 0 : oldest;
+        olderMedia.reset(anchor);
+        newerMedia.reset(anchor);
+    }
+
     boolean canLoadMore() {
-        return !endOfMedia && sharedMedia.available();
+        return origin != null && (!olderMedia.end || !newerMedia.end) && sharedMedia.available();
     }
 
     boolean isLoadingMedia() { return loadingMedia; }
@@ -239,24 +303,87 @@ final class ListenVideoAgent {
         if (completed != null) mediaCallbacks.add(completed);
         if (loadingMedia) return;
         loadingMedia = true;
-        if (!sharedMedia.load(((Number) account).intValue(), host.dialogIdOf(origin), topic, oldestLoaded, (items, end) -> {
-            if (items != null) {
-                int cursor = oldestLoaded;
-                for (Object item : items) {
-                    int id = host.messageIdOf(item);
-                    if (id > 0 && (cursor == 0 || id < cursor)) cursor = id;
-                }
-                endOfMedia = end || cursor == oldestLoaded;
-                oldestLoaded = cursor;
-                merge(items);
-                Object playing = current();
-                if (playing != null && host.canManagePlaylist()) media.applyPlaylist(media.controller(), queue(), playing);
-                queueChanged.run();
-            }
-            finishMediaLoad(items != null);
-        })) {
-            finishMediaLoad(false);
+        long generation = mediaGeneration;
+        int accountSlot = ((Number) account).intValue();
+        long dialog = host.dialogIdOf(origin);
+        logger.log("听视频加载更多：older=" + olderMedia.offset + ", newer=" + newerMedia.offset
+                + ", queue=" + videos.size(), null);
+        if (olderMedia.end) {
+            requestPage(generation, accountSlot, dialog, newerMedia, false, this::finishMediaLoad);
+            return;
         }
+        requestPage(generation, accountSlot, dialog, olderMedia, false, olderLoaded -> {
+            if (newerMedia.end) {
+                finishMediaLoad(olderLoaded);
+                return;
+            }
+            requestPage(generation, accountSlot, dialog, newerMedia, false,
+                    newerLoaded -> finishMediaLoad(olderLoaded && newerLoaded));
+        });
+    }
+
+    private void requestPage(long generation, int account, long dialog, PageCursor page, boolean retry,
+                             Consumer<Boolean> completed) {
+        int offset = page.offset;
+        int maxId = page.newer ? 0 : offset;
+        int minId = page.newer ? offset : 0;
+        boolean started = sharedMedia.load(account, dialog, topic, maxId, minId, retry, (items, end) -> {
+            if (!ownsMediaLoad(generation)) return;
+            if (items == null) {
+                completed.accept(false);
+                return;
+            }
+            int cursor = offset;
+            // Host pagination is over raw messages, not only videos we may show in the queue.
+            for (Object item : items) {
+                cursor = page.advance(cursor, host.messageIdOf(item));
+            }
+            page.offset = cursor;
+            page.end = end;
+            merge(items);
+            logger.log("听视频分页结果：newer=" + page.newer + ", items=" + items.size() + ", end=" + end
+                    + ", cursor=" + cursor + ", queue=" + videos.size(), null);
+            Object playing = current();
+            if (playing != null && host.canManagePlaylist()) media.applyPlaylist(media.controller(), queue(), playing);
+            notifyQueueChanged();
+            if (!ownsMediaLoad(generation)) return;
+            if (end || cursor != offset) {
+                completed.accept(true);
+            } else if (!retry) {
+                // Cached results can overlap or be empty. Try once without the cache lookup.
+                requestPage(generation, account, dialog, page, true, completed);
+            } else {
+                // Leave the cursor and load-more control intact for a later manual retry.
+                completed.accept(false);
+            }
+        });
+        if (!started && ownsMediaLoad(generation)) completed.accept(false);
+    }
+
+    private static final class PageCursor {
+        final boolean newer;
+        int offset;
+        boolean end;
+
+        PageCursor(boolean newer) {
+            this.newer = newer;
+            reset(0);
+        }
+
+        void reset(int anchor) {
+            offset = anchor;
+            end = newer && anchor == 0;
+        }
+
+        int advance(int cursor, int id) {
+            if (id <= 0) return cursor;
+            if (newer) return Math.max(cursor, id);
+            return cursor == 0 ? id : Math.min(cursor, id);
+        }
+    }
+
+    private boolean ownsMediaLoad(long generation) {
+        return loadingMedia && generation == mediaGeneration;
     }
 
     private void finishMediaLoad(boolean success) {
@@ -264,6 +391,10 @@ final class ListenVideoAgent {
         List<Consumer<Boolean>> callbacks = new ArrayList<>(mediaCallbacks);
         mediaCallbacks.clear();
         for (Consumer<Boolean> callback : callbacks) callback.accept(success);
+    }
+
+    int messageId(Object message) {
+        return host.messageIdOf(message);
     }
 
     boolean sameMessage(Object a, Object b) {
@@ -288,7 +419,7 @@ final class ListenVideoAgent {
         boolean accepted = media.play(target);
         if (accepted && sameMessage(target, current()) && media.hasSession()) {
             failedVideos.remove(host.messageIdOf(target));
-            queueChanged.run();
+            notifyQueueChanged();
             return true;
         }
 
@@ -306,7 +437,7 @@ final class ListenVideoAgent {
                 logger.log("听视频恢复原视频失败：message=" + host.messageIdOf(current), null);
             }
         }
-        queueChanged.run();
+        notifyQueueChanged();
         return false;
     }
 
@@ -334,9 +465,13 @@ final class ListenVideoAgent {
         return media.isPaused();
     }
 
+    boolean isDownloading() {
+        return media.isDownloading();
+    }
+
     void toggle() {
         Object current = current();
-        if (current == null) return;
+        if (current == null || isDownloading()) return;
         if (paused()) media.play(current);
         else media.pausePlayback();
     }
@@ -344,9 +479,27 @@ final class ListenVideoAgent {
     long position() { return media.positionMs(); }
     long duration() { return media.durationMs(); }
 
-    void seek(int progress) {
-        Object current = current();
-        if (current != null) media.seek(current, progress / 1000f);
+    Object seekPlayer() { return media.activePlayer(); }
+
+    boolean canReadSeek(Object message, Object expectedPlayer, long expectedDuration) {
+        return sameMessage(message, current()) && !isDownloading()
+                && media.hasSeekTimeline(expectedPlayer, expectedDuration);
+    }
+
+    long readSeekHead(Object expectedPlayer) { return media.readSeekPlaybackHead(expectedPlayer); }
+
+    boolean isSeekPlayerReady(Object expectedPlayer) {
+        return expectedPlayer != null && seekPlayer() == expectedPlayer
+                && host.playbackStateOf(expectedPlayer) == MediaControllerAgent.EXO_STATE_READY;
+    }
+
+    boolean seekPlaybackHead(Object message, Object expectedPlayer, long duration, long targetMs) {
+        return canReadSeek(message, expectedPlayer, duration)
+                && media.seekPlaybackHead(expectedPlayer, duration, targetMs);
+    }
+
+    boolean seek(Object message, float fraction) {
+        return sameMessage(message, current()) && !isDownloading() && media.seek(message, fraction);
     }
 
     boolean canSetSpeed() { return getSpeed != null && setSpeed != null; }
@@ -357,9 +510,12 @@ final class ListenVideoAgent {
     }
 
     void setSpeed(float speed) {
-        if (current() == null) return;
-        if (host.niagram1322) bridge.invoke(media.controller(), setSpeed, speed, false);
-        else bridge.invoke(media.controller(), setSpeed, false, speed);
+        if (current() == null || setSpeed == null) return;
+        if (setSpeed.getParameterTypes()[0] == float.class) {
+            bridge.invoke(media.controller(), setSpeed, speed, false);
+        } else {
+            bridge.invoke(media.controller(), setSpeed, false, speed);
+        }
     }
 
     String timerStatus(Context context) {
@@ -407,8 +563,9 @@ final class ListenVideoAgent {
         });
     }
 
-    void watch(Runnable onOpened) {
-        Object current = current();
-        if (current != null) playerUi.openInFullscreen(current, onOpened);
+    void watch(Object expected, Consumer<Boolean> onFinished) {
+        if (!sameMessage(expected, current()) || !playerUi.openInFullscreen(expected, onFinished)) {
+            onFinished.accept(false);
+        }
     }
 }

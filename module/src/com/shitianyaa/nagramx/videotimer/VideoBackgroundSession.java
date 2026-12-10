@@ -4,6 +4,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 
+import java.util.concurrent.atomic.AtomicReference;
+
 /**
  * 定时关闭的状态机。
  */
@@ -90,6 +92,8 @@ final class VideoBackgroundSession {
     private int lastPickedMinutes = DEFAULT_MINUTES;
     private boolean backgroundActive = false;
     private boolean active = false;
+    // Both the playback hook and the fullscreen caller observe the same pending stop action.
+    private final AtomicReference<Runnable> fullscreenHandoffStop = new AtomicReference<>();
 
     private ExpireCallback onExpire;
     private ProbeCallback probe;
@@ -176,11 +180,32 @@ final class VideoBackgroundSession {
         return active;
     }
 
+    boolean beginFullscreenHandoff(Runnable stopPendingPlayer) {
+        return fullscreenHandoffStop.compareAndSet(null, stopPendingPlayer);
+    }
+
+    boolean ownsFullscreenHandoff(Runnable stopPendingPlayer) {
+        return fullscreenHandoffStop.get() == stopPendingPlayer;
+    }
+
+    boolean hasPendingFullscreenHandoff() {
+        return fullscreenHandoffStop.get() != null;
+    }
+
+    void completeFullscreenHandoff(Runnable stopPendingPlayer) {
+        fullscreenHandoffStop.compareAndSet(stopPendingPlayer, null);
+    }
+
     void end() {
         logger.log("用户播放会话结束：timer=" + isArmed(), null);
         active = false;
         backgroundActive = false;
-        disarm();
+        Runnable stopPendingPlayer = fullscreenHandoffStop.getAndSet(null);
+        try {
+            if (stopPendingPlayer != null) stopPendingPlayer.run();
+        } finally {
+            disarm();
+        }
     }
 
     boolean isArmed() {
@@ -228,9 +253,13 @@ final class VideoBackgroundSession {
         this.onTick = onTick;
     }
 
-    void markBackgroundActive(boolean active) {
-        this.backgroundActive = active;
-        if (active) this.active = true;
+    void markBackgroundActive(boolean backgroundActive) {
+        setPlaybackState(active || backgroundActive, backgroundActive);
+    }
+
+    void setPlaybackState(boolean active, boolean backgroundActive) {
+        this.active = active;
+        this.backgroundActive = backgroundActive;
         notifyTick();
     }
 

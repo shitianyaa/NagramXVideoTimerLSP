@@ -72,12 +72,7 @@ final class MessageIdentityMask {
     }
 
     private static final AtomicInteger depth = new AtomicInteger();
-    private static final ThreadLocal<List<Spec>> stack = new ThreadLocal<List<Spec>>() {
-        @Override
-        protected List<Spec> initialValue() {
-            return new ArrayList<>(4);
-        }
-    };
+    private static final ThreadLocal<List<Spec>> stack = new ThreadLocal<>();
 
     private MessageIdentityMask() {}
 
@@ -93,13 +88,8 @@ final class MessageIdentityMask {
         }
         List<Spec> frames = stack.get();
         if (frames == null) {
-            try {
-                return action.run();
-            } catch (RuntimeException e) {
-                throw e;
-            } catch (Throwable t) {
-                throw new RuntimeException(t);
-            }
+            frames = new ArrayList<>(4);
+            stack.set(frames);
         }
         frames.add(spec);
         depth.incrementAndGet();
@@ -112,6 +102,9 @@ final class MessageIdentityMask {
         } finally {
             depth.decrementAndGet();
             frames.remove(frames.size() - 1);
+            if (frames.isEmpty()) {
+                stack.remove();
+            }
         }
     }
 
@@ -125,7 +118,10 @@ final class MessageIdentityMask {
     static Boolean resolve(Object target, Kind kind) {
         if (target == null || depth.get() == 0) return null;
         List<Spec> frames = stack.get();
-        if (frames == null) return null;
+        if (frames == null) {
+            stack.remove();
+            return null;
+        }
         for (int i = frames.size() - 1; i >= 0; i--) {
             Spec spec = frames.get(i);
             if (!spec.matches(target)) continue;

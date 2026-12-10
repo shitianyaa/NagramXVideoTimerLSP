@@ -11,7 +11,7 @@ import java.lang.reflect.Method;
 import java.util.Map;
 import java.util.WeakHashMap;
 
-/** 向系统媒体卡片发布 Niagram 听视频队列的可用切换方向。 */
+/** 向系统媒体卡片发布听视频队列的可用切换方向。 */
 final class ListenVideoMediaActions {
     private static final long SKIP_ACTIONS = PlaybackState.ACTION_SKIP_TO_PREVIOUS
             | PlaybackState.ACTION_SKIP_TO_NEXT;
@@ -46,7 +46,7 @@ final class ListenVideoMediaActions {
             PlaybackState updated = new PlaybackState.Builder(original).setActions(actions).build();
             return chain.proceed(new Object[]{updated});
         }) != null) {
-            listen.setQueueChangedListener(this::refresh);
+            listen.addQueueChangedListener(this::refresh);
         }
     }
 

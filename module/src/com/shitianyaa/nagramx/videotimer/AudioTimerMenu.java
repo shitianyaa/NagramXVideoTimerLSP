@@ -48,8 +48,8 @@ final class AudioTimerMenu {
     }
 
     /** 新宿主每次打开更多菜单都重建 ItemOptions，在构造保存子菜单前追加第一项。 */
-    boolean install() {
-        if (optionsBuilder == null) return true;
+    boolean install(boolean legacyEntryInstalled) {
+        if (optionsBuilder == null) return legacyEntryInstalled;
         return Xp.hook(optionsBuilder, chain -> {
             Object alert = chain.getThisObject();
             Object button = host.bridge.getField(alert, "optionsButton");
@@ -87,7 +87,10 @@ final class AudioTimerMenu {
             return;
         }
         Object provider = host.bridge.getField(options, "resourcesProvider");
-        Object added = host.bridge.newInstance(itemClass, context, false, false, provider);
+        Object added = host.bridge.newInstanceAdaptive(itemClass, context, false, false, provider);
+        if (added == null) {
+            added = host.bridge.newInstance(itemClass, context, false, false);
+        }
         if (!(added instanceof View)) return;
         View row = (View) added;
         String label = strings.get(context, "VideoSleepTimer");
@@ -140,7 +143,11 @@ final class AudioTimerMenu {
             if (currentMenu != null) {
                 if (options) {
                     Object popup = host.bridge.getField(currentMenu, "actionBarPopupWindow");
-                    if (popup instanceof PopupWindow) ((PopupWindow) popup).dismiss();
+                    if (popup instanceof PopupWindow) {
+                        ((PopupWindow) popup).dismiss();
+                    } else {
+                        host.bridge.invokeNamed(currentMenu, "dismiss");
+                    }
                 } else {
                     host.bridge.invokeNamed(currentMenu, "closeSubMenu");
                 }
@@ -181,18 +188,22 @@ final class AudioTimerMenu {
         scheduleTickIfNeeded();
     }
 
+    static void applyEnabledColor(HostBridge bridge, View row, boolean active, int textNormal, int iconNormal, int accent) {
+        if (bridge == null || row == null) return;
+        Method setEnabled4 = bridge.findMethod(row.getClass(), "setEnabledByColor", 4);
+        if (setEnabled4 != null) {
+            bridge.invokeAdaptive(row, "setEnabledByColor", active, textNormal, iconNormal, accent);
+        } else {
+            bridge.invokeNamed(row, "setEnabledByColor", active, textNormal, accent);
+        }
+    }
+
     private void styleRow(View row, boolean active) {
         int menuBg = theme.activeColor("actionBarDefaultSubmenuBackground");
         int textNormal = theme.activeColor("actionBarDefaultSubmenuItem");
         int iconNormal = theme.activeColor("actionBarDefaultSubmenuItemIcon");
         int accent = theme.accentColor(menuBg);
-        Method setEnabled4 = host.bridge.findMethod(row.getClass(), "setEnabledByColor", 4,
-                method -> method.getParameterTypes()[0] == boolean.class);
-        if (setEnabled4 != null) {
-            host.bridge.invoke(row, setEnabled4, active, textNormal, iconNormal, accent);
-        } else {
-            host.bridge.invokeNamed(row, "setEnabledByColor", active, textNormal, accent);
-        }
+        applyEnabledColor(host.bridge, row, active, textNormal, iconNormal, accent);
         int selector = active ? theme.alpha(accent, 0x1A) : theme.activeColor("dialogButtonSelector");
         host.bridge.invokeNamed(row, "setSelectorColor", selector);
     }

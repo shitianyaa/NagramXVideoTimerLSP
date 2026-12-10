@@ -3,18 +3,21 @@ package com.shitianyaa.nagramx.videotimer;
 import android.app.Activity;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
 import android.view.SurfaceView;
 import android.view.TextureView;
+import android.view.View;
 
+import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.HashMap;
 import java.util.Map;
 
 /**
@@ -37,10 +40,12 @@ final class PhotoViewerMembers {
     final Method openPhotoList;
     final Method setImageIndex;
     final Method onActionClick;
+    final Method chooseSpeed;
     final Method playOrStopAnimatedStickers;
     final Method seekAnimatedStickersTo;
 
     final Field videoItemField;
+    final Method addVideoMenuItem;
     final Field loopItemField;
     final Field videoPlayerField;
     final Field currentMessageField;
@@ -56,61 +61,72 @@ final class PhotoViewerMembers {
     final Method nativeTimerSheet;
     final Field nativeTimerItemField;
     final Method updatePlayerState;
+    private final Class<?> emptyProviderInterface;
+    private final Map<Method, Object> providerDefaults;
 
-    PhotoViewerMembers(HostBridge bridge, Class<?> type, NiagramXNames.PhotoViewer names) {
-        this(bridge, type, names, false);
+    PhotoViewerMembers(HostBridge bridge, Class<?> type) {
+        this(bridge, type, null);
     }
 
-    PhotoViewerMembers(HostBridge bridge, Class<?> type, NiagramXNames.PhotoViewer names, boolean niagram1322) {
-        Field messageField = bridge.findField(type, "currentMessageObject");
-        Class<?> messageType = messageField == null ? null : messageField.getType();
-        getInstance = bridge.findMethodOrShape(type, niagram1322 ? "p7" : HostBridge.pickName(names != null ? names.getInstance : null, "getInstance"), 0,
+    PhotoViewerMembers(HostBridge bridge, Class<?> type, NagramDexProfile dexProfile) {
+        emptyProviderInterface = dexProfile != null && dexProfile.classes.containsKey(NagramDexProfile.KEY_PV_PROVIDER_INTERFACE)
+                ? dexProfile.classOf(bridge, NagramDexProfile.KEY_PV_PROVIDER_INTERFACE) : null;
+        providerDefaults = dexProfile != null ? dexProfile.photoProviderDefaults(bridge) : Collections.emptyMap();
+        getInstance = bridge.findMethodOrShape(type, "getInstance", 0,
                 m -> Modifier.isStatic(m.getModifiers()) && m.getReturnType() == type && !m.isSynthetic());
         hasInstance = bridge.findMethod(type, "hasInstance", 0, m -> Modifier.isStatic(m.getModifiers()));
-        setParentActivity = bridge.findMethodOrShape(type, niagram1322 ? "Cb" : HostBridge.pickName(names != null ? names.setParentActivity : null, "setParentActivity"), 3, m ->
+        setParentActivity = bridge.findMethodOrShape(type, "setParentActivity", 3, m ->
                 m.getParameterTypes().length > 0 && m.getParameterTypes()[0] == Activity.class);
-        getParentActivity = niagram1322 ? null : bridge.findMethodOrShape(type, HostBridge.pickName(names != null ? names.getParentActivity : null, "getParentActivity"), 0, m ->
+        getParentActivity = bridge.findMethodOrShape(type, "getParentActivity", 0, m ->
                 m.getParameterCount() == 0 && Activity.class.isAssignableFrom(m.getReturnType()));
         parentActivityField = bridge.findField(type, "parentActivity");
-        closePhoto = bridge.findMethodOrShape(type, niagram1322 ? "s6" : HostBridge.pickName(names != null ? names.closePhoto : null, "closePhoto"), 2, m -> {
+        closePhoto = bridge.findMethodOrShape(type, "closePhoto", 2, m -> {
             Class<?>[] p = m.getParameterTypes();
             return p.length == 2 && p[0] == boolean.class && p[1] == boolean.class;
         });
         isVisible = bridge.findMethod(type, "isVisible", 0);
-        playVideoOrWeb = bridge.findMethodOrShape(type, HostBridge.pickName(names != null ? names.playVideoOrWeb : null, "playVideoOrWeb"), 0,
+        playVideoOrWeb = bridge.findMethodOrShape(type, "playVideoOrWeb", 0,
                 m -> m.getParameterTypes().length == 0 && m.getReturnType() == void.class);
-        pauseVideoOrWeb = bridge.findMethodOrShape(type, HostBridge.pickName(names != null ? names.pauseVideoOrWeb : null, "pauseVideoOrWeb"), 0,
+        pauseVideoOrWeb = bridge.findMethodOrShape(type, "pauseVideoOrWeb", 0,
                 m -> m.getParameterTypes().length == 0 && m.getReturnType() == void.class);
-        getVideoPlayer = bridge.findMethodOrShape(type, niagram1322 ? "C7" : HostBridge.pickName(names != null ? names.getVideoPlayer : null, "getVideoPlayer"), 0,
+        getVideoPlayer = bridge.findMethodOrShape(type, "getVideoPlayer", 0,
                 m -> m.getParameterTypes().length == 0 && !m.getReturnType().isPrimitive());
         getCurrentMessageObject = bridge.findMethod(type, "getCurrentMessageObject", 0);
-        injectToMediaController = bridge.findMethodOrShape(type,
-                niagram1322 ? "N7" : HostBridge.pickName(names != null ? names.injectVideoPlayerToMediaController : null, "injectVideoPlayerToMediaController"), 0,
+        injectToMediaController = bridge.findMethodOrShape(type, "injectVideoPlayerToMediaController", 0,
                 m -> m.getParameterTypes().length == 0 && m.getReturnType() == void.class);
-        openPhoto = bridge.findMethodOrShape(type, niagram1322 ? "Sa" : HostBridge.pickName(names != null ? names.openPhotoMessage : null, "openPhoto"), 6, m -> {
+        openPhoto = bridge.findMethodOrShape(type, "openPhoto", 6, m -> {
             Class<?>[] p = m.getParameterTypes();
-            if (p.length != 6 || (niagram1322
-                    ? p[0] != messageType : !p[0].getName().endsWith(".MessageObject"))) return false;
-            // 原版 NagramX 的第 2 参是 dialogId(long)，NiagramX 在它前面插了 ChatActivity
-            return p[1] == long.class || p[1].getName().endsWith(".ChatActivity");
+            if (p.length != 6 || !HostProfile.isMessageObjectType(bridge, p[0])) return false;
+            return p[1] == long.class || HostProfile.isChatActivityType(bridge, p[1]);
         });
-        openPhotoList = bridge.findMethodOrShape(type, HostBridge.pickName(names != null ? names.openPhotoList : null, "openPhoto"), 6, m -> {
+        openPhotoList = bridge.findMethodOrShape(type, "openPhoto", 6, m -> {
             Class<?>[] p = m.getParameterTypes();
             return p.length == 6 && p[0] == ArrayList.class && p[1] == int.class;
         });
-        setImageIndex = bridge.findMethodOrShape(type, HostBridge.pickName(names != null ? names.setImageIndex : null, "setImageIndex"), 1,
+        setImageIndex = bridge.findMethodOrShape(type, "setImageIndex", 1,
                 m -> m.getParameterTypes().length == 1 && m.getParameterTypes()[0] == int.class);
-        onActionClick = bridge.findMethodOrShape(type, HostBridge.pickName(names != null ? names.onActionClick : null, "onActionClick"), 1,
+        onActionClick = bridge.findMethodOrShape(type, "onActionClick", 1,
                 m -> m.getParameterTypes().length == 1 && m.getParameterTypes()[0] == boolean.class);
+        chooseSpeed = bridge.findMethod(type, "chooseSpeed", 3, method -> {
+            Class<?>[] params = method.getParameterTypes();
+            return !Modifier.isStatic(method.getModifiers()) && method.getReturnType() == void.class
+                    && params[1] == boolean.class && ((params[0] == float.class && params[2] == boolean.class)
+                    || (params[0] == boolean.class && params[2] == float.class));
+        });
 
-        playOrStopAnimatedStickers = bridge.findMethodOrShape(type,
-                HostBridge.pickName(names != null ? names.playOrStopAnimatedStickers : null, "playOrStopAnimatedStickers"), 1,
+        playOrStopAnimatedStickers = bridge.findMethodOrShape(type, "playOrStopAnimatedStickers", 1,
                 m -> m.getParameterTypes().length == 1 && m.getParameterTypes()[0] == boolean.class);
-        seekAnimatedStickersTo = bridge.findMethodOrShape(type,
-                HostBridge.pickName(names != null ? names.seekAnimatedStickersTo : null, "seekAnimatedStickersTo"), 1,
+        seekAnimatedStickersTo = bridge.findMethodOrShape(type, "seekAnimatedStickersTo", 1,
                 m -> m.getParameterTypes().length == 1 && m.getParameterTypes()[0] == long.class);
 
         videoItemField = bridge.findField(type, "videoItem");
+        addVideoMenuItem = videoItemField == null ? null
+                : bridge.findMethod(videoItemField.getType(), "addSubItem", 3, m -> {
+                    Class<?>[] p = m.getParameterTypes();
+                    return !Modifier.isStatic(m.getModifiers()) && View.class.isAssignableFrom(m.getReturnType())
+                            && p[0] == int.class && p[1] == int.class
+                            && (p[2] == String.class || p[2] == CharSequence.class);
+                });
         loopItemField = bridge.findField(type, "loopItem");
         videoPlayerField = bridge.findField(type, "videoPlayer");
         currentMessageField = bridge.findField(type, "currentMessageObject");
@@ -128,12 +144,49 @@ final class PhotoViewerMembers {
         });
         nativeTimerSheet = bridge.findMethod(type, "showVideoSleepTimerSheet", 0);
         nativeTimerItemField = bridge.findField(type, "videoSleepTimerItem");
-        updatePlayerState = bridge.findMethodOrShape(type, niagram1322 ? "Cc" : HostBridge.pickName(names != null ? names.updatePlayerState : null, "updatePlayerState"), 2, m -> {
+        updatePlayerState = bridge.findMethodOrShape(type, "updatePlayerState", 2, m -> {
             Class<?>[] p = m.getParameterTypes();
             if (m.getReturnType() != void.class || p.length != 2) return false;
-            // 原版是 (boolean, int)；NiagramX 被 R8 重排为 (int, boolean)
             return (p[0] == boolean.class && p[1] == int.class) || (p[0] == int.class && p[1] == boolean.class);
         });
+    }
+
+    Object newOpenProvider(HostBridge bridge, Method opener) {
+        if (opener == null) {
+            return null;
+        }
+        Class<?>[] params = opener.getParameterTypes();
+        Class<?> providerType = params[params.length - 1] == boolean.class
+                ? params[params.length - 2] : params[params.length - 1];
+        Object nativeProvider = bridge.newInstance(NagramDexProfile.KEY_PV_PROVIDER);
+        if (providerType.isInstance(nativeProvider)) {
+            return nativeProvider;
+        }
+        if (providerType != emptyProviderInterface || !providerType.isInterface()) {
+            return null;
+        }
+        try {
+            return Proxy.newProxyInstance(providerType.getClassLoader(), new Class<?>[]{providerType},
+                    (proxy, method, args) -> {
+                        if (method.getDeclaringClass() == Object.class) {
+                            switch (method.getName()) {
+                                case "equals": return proxy == args[0];
+                                case "hashCode": return System.identityHashCode(proxy);
+                                case "toString": return "PhotoViewer empty provider";
+                                default: throw new UnsupportedOperationException(method.toString());
+                            }
+                        }
+                        Object value = providerDefaults.get(method);
+                        if (value != null) {
+                            return value;
+                        }
+                        Class<?> result = method.getReturnType();
+                        return result.isPrimitive() && result != void.class ? Array.get(Array.newInstance(result, 1), 0) : null;
+                    });
+        } catch (IllegalArgumentException | IllegalStateException | LinkageError e) {
+            bridge.report("创建全屏预览 provider 失败", e);
+            return null;
+        }
     }
 }
 
@@ -166,6 +219,9 @@ final class MediaControllerMembers {
     final Method seekToProgressMs;
     final Method isSamePlayingMessage;
     final Method resetGoingToShowMessageObject;
+    final Method requestAudioFocus;
+    final Method updateVolume;
+    final Method startProgressTimer;
 
     final Field videoPlayerField;
     final Field audioPlayerField;
@@ -184,66 +240,79 @@ final class MediaControllerMembers {
     final Field pipRoundVideoViewField;
     final Field pipSwitchingStateField;
     final Field baseActivityField;
+    final Field playerNumField;
+    final Field playerWasReadyField;
+    final Field goingToShowMessageField;
+    final Class<?> mcVideoPlayerDelegateClass;
 
     final int timerDurationMode;
     final int timerAfterCurrentMode;
 
     MediaControllerMembers(HostBridge bridge, Class<?> type) {
-        this(bridge, type, false);
-    }
-
-    MediaControllerMembers(HostBridge bridge, Class<?> type, boolean niagram1322) {
-        Class<?> messageType = bridge.loadClass("org.telegram.messenger.MessageObject");
-        getInstance = bridge.findMethodOrShape(type, niagram1322 ? "w" : "getInstance", 0,
+        getInstance = bridge.findMethodOrShape(type, "getInstance", 0,
                 m -> Modifier.isStatic(m.getModifiers()) && m.getParameterCount() == 0 && m.getReturnType() == type);
         injectVideoPlayer = bridge.findMethod(type, "injectVideoPlayer", 2, m ->
                 !Modifier.isStatic(m.getModifiers()) &&
-                        // NiagramX 把 VideoPlayer 搬成默认包短名，不能按类名后缀判断，改用第二参定位
-                        m.getParameterTypes()[1].getName().endsWith(".MessageObject"));
-        cleanupPlayer4 = bridge.findMethod(type, niagram1322 ? "l" : "cleanupPlayer", 4, m -> {
+                        HostProfile.isMessageObjectType(bridge, m.getParameterTypes()[1]));
+        cleanupPlayer4 = bridge.findMethod(type, "cleanupPlayer", 4, m -> {
             for (Class<?> p : m.getParameterTypes()) {
                 if (p != boolean.class) return false;
             }
             return true;
         });
-        cleanupPlayer2 = bridge.findMethod(type, niagram1322 ? "k" : "cleanupPlayer", 2, m -> {
+        cleanupPlayer2 = bridge.findMethod(type, "cleanupPlayer", 2, m -> {
             for (Class<?> p : m.getParameterTypes()) {
                 if (p != boolean.class) return false;
             }
             return true;
         });
-        playMessage = niagram1322 ? bridge.findMethod(type, "R", 1, m -> m.getReturnType() == boolean.class)
-                : bridge.findMethod(type, "playMessage", 2, m ->
-                m.getParameterTypes()[0].getName().endsWith(".MessageObject") &&
+        Method pm2 = bridge.findMethod(type, "playMessage", 2, m ->
+                HostProfile.isMessageObjectType(bridge, m.getParameterTypes()[0]) &&
                         m.getParameterTypes()[1] == boolean.class);
-        pauseMessage = niagram1322 ? bridge.findMethod(type, "Q", 2, m -> m.getReturnType() == boolean.class)
-                : bridge.findMethod(type, "pauseMessage", 1, m ->
-                m.getParameterTypes()[0].getName().endsWith(".MessageObject"));
+        playMessage = pm2 != null ? pm2 : bridge.findMethod(type, "playMessage", 1, m ->
+                HostProfile.isMessageObjectType(bridge, m.getParameterTypes()[0]));
+        Method pause1 = bridge.findMethod(type, "pauseMessage", 1, m ->
+                HostProfile.isMessageObjectType(bridge, m.getParameterTypes()[0]));
+        pauseMessage = pause1 != null ? pause1 : bridge.findMethod(type, "pauseMessage", 2, m ->
+                HostProfile.isMessageObjectType(bridge, m.getParameterTypes()[0]) &&
+                        m.getParameterTypes()[1] == boolean.class);
         getPlayingMessageObject = bridge.findMethod(type, "getPlayingMessageObject", 0);
         getPlaylist = bridge.findMethod(type, "getPlaylist", 0);
-        isMessagePaused = bridge.findMethod(type, niagram1322 ? "C" : "isMessagePaused", 0);
-        playNextMessage = bridge.findMethod(type, niagram1322 ? "T" : "playNextMessage", niagram1322 ? 1 : 0);
-        playPreviousMessage = bridge.findMethod(type, niagram1322 ? "U" : "playPreviousMessage", 0);
+        isMessagePaused = bridge.findMethod(type, "isMessagePaused", 0);
+        Method pnm0 = bridge.findMethod(type, "playNextMessage", 0);
+        playNextMessage = pnm0 != null ? pnm0 : bridge.findMethod(type, "playNextMessage", 1, m ->
+                m.getParameterTypes()[0] == boolean.class);
+        playPreviousMessage = bridge.findMethod(type, "playPreviousMessage", 0);
         playNextMessageWithoutOrder = bridge.findMethod(type, "playNextMessageWithoutOrder", 1, m ->
                 m.getParameterTypes()[0] == boolean.class);
         clearPlaylist = bridge.findMethod(type, "clearPlaylist", 0);
         sortPlaylist = bridge.findMethod(type, "sortPlaylist", 0);
         buildShuffledPlayList = bridge.findMethod(type, "buildShuffledPlayList", 0);
-        updateVideoState = bridge.findMethod(type, niagram1322 ? "L0" : "updateVideoState", 5, m -> {
+        Method uvs5 = bridge.findMethod(type, "updateVideoState", 5, m -> {
             Class<?>[] p = m.getParameterTypes();
-            return (niagram1322 ? p[0] == messageType : p[0].getName().endsWith(".MessageObject")) &&
+            return HostProfile.isMessageObjectType(bridge, p[0]) &&
                     p[1] == int[].class &&
                     p[2] == boolean.class &&
                     p[3] == boolean.class &&
                     p[4] == int.class;
         });
-        canStartMusicPlayerService = bridge.findMethod(type, niagram1322 ? "c" : "canStartMusicPlayerService", 0, m ->
+        updateVideoState = uvs5 != null ? uvs5 : bridge.findMethod(type, "updateVideoState", 6, m -> {
+            Class<?>[] p = m.getParameterTypes();
+            return Modifier.isStatic(m.getModifiers()) &&
+                    p[0] == type &&
+                    HostProfile.isMessageObjectType(bridge, p[1]) &&
+                    p[2] == int[].class &&
+                    p[3] == boolean.class &&
+                    p[4] == boolean.class &&
+                    p[5] == int.class;
+        });
+        canStartMusicPlayerService = bridge.findMethod(type, "canStartMusicPlayerService", 0, m ->
                 m.getReturnType() == boolean.class);
-        setCurrentVideoVisible = bridge.findMethod(type, niagram1322 ? "m0" : "setCurrentVideoVisible", 1, m ->
+        setCurrentVideoVisible = bridge.findMethod(type, "setCurrentVideoVisible", 1, m ->
                 m.getParameterTypes()[0] == boolean.class);
 
         List<Method> tvList = new ArrayList<>();
-        Method tv4 = bridge.findMethod(type, niagram1322 ? "r0" : "setTextureView", 4, m ->
+        Method tv4 = bridge.findMethod(type, "setTextureView", 4, m ->
                 TextureView.class.isAssignableFrom(m.getParameterTypes()[0]));
         if (tv4 != null) tvList.add(tv4);
         Method tv5 = bridge.findMethod(type, "setTextureView", 5, m ->
@@ -251,33 +320,45 @@ final class MediaControllerMembers {
         if (tv5 != null) tvList.add(tv5);
         setTextureView = Collections.unmodifiableList(tvList);
 
-        getDuration = bridge.findMethod(type, "getDuration", 0);
+        Method dur0 = bridge.findMethod(type, "getDuration", 0);
+        getDuration = dur0 != null ? dur0 : bridge.findMethod(type, "getDuration", 1, m ->
+                HostProfile.isMessageObjectType(bridge, m.getParameterTypes()[0]));
         getProgressMs = bridge.findMethod(type, "getProgressMs", 1, m ->
-                m.getParameterTypes()[0].getName().endsWith(".MessageObject"));
-        seekToProgress = bridge.findMethod(type, niagram1322 ? "k0" : "seekToProgress", 2, m ->
-                m.getParameterTypes()[niagram1322 ? 0 : 1] == float.class);
+                HostProfile.isMessageObjectType(bridge, m.getParameterTypes()[0]));
+        seekToProgress = bridge.findMethod(type, "seekToProgress", 2, m ->
+                m.getParameterTypes()[1] == float.class);
         seekToProgressMs = bridge.findMethod(type, "seekToProgressMs", 2, m ->
                 m.getParameterTypes()[1] == long.class);
         isSamePlayingMessage = bridge.findMethod(type, "isSamePlayingMessage", 1);
         resetGoingToShowMessageObject = bridge.findMethod(type, "resetGoingToShowMessageObject", 0);
+        requestAudioFocus = bridge.findMethod(type, "requestAudioFocus", 1, m ->
+                HostProfile.isMessageObjectType(bridge, m.getParameterTypes()[0]));
+        updateVolume = bridge.findMethod(type, "updateVolume", 0);
+        Method timer0 = bridge.findMethod(type, "startProgressTimer", 0);
+        startProgressTimer = timer0 != null ? timer0 : bridge.findMethod(type, "startProgressTimer", 1, m ->
+                HostProfile.isMessageObjectType(bridge, m.getParameterTypes()[0]));
 
-        videoPlayerField = bridge.findField(type, niagram1322 ? "N0" : "videoPlayer");
-        audioPlayerField = bridge.findField(type, niagram1322 ? "r0" : "audioPlayer");
-        isPausedField = bridge.findField(type, niagram1322 ? "p0" : "isPaused");
-        downloadingCurrentMessageField = bridge.findField(type, niagram1322 ? "J0" : "downloadingCurrentMessage");
-        playingMessageField = bridge.findField(type, niagram1322 ? "D0" : "playingMessageObject");
+        videoPlayerField = bridge.findField(type, "videoPlayer");
+        audioPlayerField = bridge.findField(type, "audioPlayer");
+        isPausedField = bridge.findField(type, "isPaused");
+        downloadingCurrentMessageField = bridge.findField(type, "downloadingCurrentMessage");
+        playingMessageField = bridge.findField(type, "playingMessageObject");
         playlistField = bridge.findField(type, "playlist");
         playlistMapField = bridge.findField(type, "playlistMap");
         shuffledPlaylistField = bridge.findField(type, "shuffledPlaylist");
         currentPlaylistNumField = bridge.findField(type, "currentPlaylistNum");
         forceLoopCurrentPlaylistField = bridge.findField(type, "forceLoopCurrentPlaylist");
-        currentTextureViewField = bridge.findField(type, niagram1322 ? "P0" : "currentTextureView");
+        currentTextureViewField = bridge.findField(type, "currentTextureView");
         currentAspectRatioFrameLayoutField = bridge.findField(type, "currentAspectRatioFrameLayout");
         currentTextureViewContainerField = bridge.findField(type, "currentTextureViewContainer");
         currentAspectRatioReadyField = bridge.findField(type, "currentAspectRatioFrameLayoutReady");
-        pipRoundVideoViewField = bridge.findField(type, niagram1322 ? "Q0" : "pipRoundVideoView");
-        pipSwitchingStateField = bridge.findField(type, niagram1322 ? "R0" : "pipSwitchingState");
+        pipRoundVideoViewField = bridge.findField(type, "pipRoundVideoView");
+        pipSwitchingStateField = bridge.findField(type, "pipSwitchingState");
         baseActivityField = bridge.findField(type, "baseActivity");
+        playerNumField = bridge.findField(type, "playerNum");
+        playerWasReadyField = bridge.findField(type, "playerWasReady");
+        goingToShowMessageField = bridge.findField(type, "goingToShowMessageObject");
+        mcVideoPlayerDelegateClass = bridge.loadClass("org.telegram.messenger.MCVideoPlayerDelegate");
 
         Object dMode = bridge.getStaticField(type, "VIDEO_SLEEP_TIMER_DURATION");
         timerDurationMode = (dMode instanceof Number) ? ((Number) dMode).intValue() : VideoBackgroundSession.MODE_DURATION;
@@ -301,49 +382,72 @@ final class VideoPlayerMembers {
     final Method getPlaybackState;
     final Method getDuration;
     final Method getCurrentPosition;
+    final Method getPlaybackSpeed;
+    final Method setPlaybackSpeed;
     final Method play;
     final Method pause;
     final Method seekTo;
 
-    /** NiagramX 把 getPlayWhenReady/getPlaybackState 内联了，回退到这两个保留字段。 */
     final Field playbackStateField;
     final Field playWhenReadyField;
+    final Field delegateField;
+    final Field exoPlayerField;
+    final Field textureViewField;
+    final Field surfaceViewField;
+    final Field loopingField;
+    final Class<?> delegateType;
+    final Method exoGetPlaybackState;
+    final Method exoGetPlayWhenReady;
+    final Method exoGetPlaybackParameters;
 
-    VideoPlayerMembers(HostBridge bridge, Class<?> type, NiagramXNames.VideoPlayer names) {
-        this(bridge, type, names, false);
-    }
-
-    VideoPlayerMembers(HostBridge bridge, Class<?> type, NiagramXNames.VideoPlayer names, boolean niagram1322) {
-        setDelegate = bridge.findMethodOrShape(type, niagram1322 ? "L0" : HostBridge.pickName(names != null ? names.setDelegate : null, "setDelegate"), 1,
-                m -> m.getParameterTypes().length == 1 && m.getParameterTypes()[0].isInterface());
-        setTextureView = bridge.findMethodOrShape(type, niagram1322 ? "X0" : HostBridge.pickName(names != null ? names.setTextureView : null, "setTextureView"), 1,
+    VideoPlayerMembers(HostBridge bridge, Class<?> type) {
+        delegateField = bridge.findField(type, "delegate");
+        delegateType = delegateField != null ? delegateField.getType()
+                : bridge.loadClass("org.telegram.ui.Components.VideoPlayer$VideoPlayerDelegate");
+        setDelegate = delegateType != null && delegateType.isInterface()
+                ? bridge.findMethodOrShape(type, "setDelegate", 1,
+                        m -> m.getParameterCount() == 1 && m.getParameterTypes()[0] == delegateType
+                                && m.getReturnType() == void.class && !Modifier.isStatic(m.getModifiers()))
+                : null;
+        setTextureView = bridge.findMethodOrShape(type, "setTextureView", 1,
                 m -> m.getParameterTypes().length == 1 && m.getParameterTypes()[0] == TextureView.class);
-        setSurfaceView = bridge.findMethodOrShape(type, niagram1322 ? "W0" : HostBridge.pickName(names != null ? names.setSurfaceView : null, "setSurfaceView"), 1,
+        setSurfaceView = bridge.findMethodOrShape(type, "setSurfaceView", 1,
                 m -> m.getParameterTypes().length == 1 && m.getParameterTypes()[0] == SurfaceView.class);
-        setStreamType = bridge.findMethodOrShape(type, niagram1322 ? "U0" : HostBridge.pickName(names != null ? names.setStreamType : null, "setStreamType"), 1,
+        setStreamType = bridge.findMethodOrShape(type, "setStreamType", 1,
                 m -> m.getParameterTypes().length == 1 && m.getParameterTypes()[0] == int.class && m.getReturnType() == void.class);
-        setLooping = bridge.findMethodOrShape(type, niagram1322 ? "N0" : HostBridge.pickName(names != null ? names.setLooping : null, "setLooping"), 1,
+        setLooping = bridge.findMethodOrShape(type, "setLooping", 1,
                 m -> m.getParameterTypes().length == 1 && m.getParameterTypes()[0] == boolean.class && m.getReturnType() == void.class);
-        isLooping = bridge.findMethodOrShape(type, HostBridge.pickName(names != null ? names.isLooping : null, "isLooping"), 0,
+        isLooping = bridge.findMethodOrShape(type, "isLooping", 0,
                 m -> m.getParameterTypes().length == 0 && m.getReturnType() == boolean.class);
-        isPlaying = bridge.findMethodOrShape(type, niagram1322 ? "q0" : HostBridge.pickName(names != null ? names.isPlaying : null, "isPlaying"), 0,
+        isPlaying = bridge.findMethodOrShape(type, "isPlaying", 0,
                 m -> m.getParameterTypes().length == 0 && m.getReturnType() == boolean.class);
         getPlayWhenReady = bridge.findMethod(type, "getPlayWhenReady", 0);
         getPlaybackState = bridge.findMethod(type, "getPlaybackState", 0);
-        getDuration = bridge.findMethodOrShape(type, niagram1322 ? "c0" : HostBridge.pickName(names != null ? names.getDuration : null, "getDuration"), 0,
+        getDuration = bridge.findMethodOrShape(type, "getDuration", 0,
                 m -> m.getParameterTypes().length == 0 && m.getReturnType() == long.class);
-        getCurrentPosition = bridge.findMethodOrShape(type,
-                niagram1322 ? "Y" : HostBridge.pickName(names != null ? names.getCurrentPosition : null, "getCurrentPosition"), 0,
+        getCurrentPosition = bridge.findMethodOrShape(type, "getCurrentPosition", 0,
                 m -> m.getParameterTypes().length == 0 && m.getReturnType() == long.class);
-        play = bridge.findMethodOrShape(type, niagram1322 ? "z0" : HostBridge.pickName(names != null ? names.play : null, "play"), 0,
+        getPlaybackSpeed = bridge.findMethod(type, "getPlaybackSpeed", 0, m -> m.getReturnType() == float.class);
+        setPlaybackSpeed = bridge.findMethod(type, "setPlaybackSpeed", 1, m -> m.getParameterTypes()[0] == float.class);
+        play = bridge.findMethodOrShape(type, "play", 0,
                 m -> m.getParameterTypes().length == 0 && m.getReturnType() == void.class);
-        pause = bridge.findMethodOrShape(type, niagram1322 ? "y0" : HostBridge.pickName(names != null ? names.pause : null, "pause"), 0,
+        pause = bridge.findMethodOrShape(type, "pause", 0,
                 m -> m.getParameterTypes().length == 0 && m.getReturnType() == void.class);
-        seekTo = bridge.findMethodOrShape(type, niagram1322 ? "H0" : HostBridge.pickName(names != null ? names.seekTo : null, "seekTo"), 1,
+        seekTo = bridge.findMethodOrShape(type, "seekTo", 1,
                 m -> m.getParameterTypes().length == 1 && m.getParameterTypes()[0] == long.class);
 
         playbackStateField = bridge.findField(type, "lastReportedPlaybackState");
         playWhenReadyField = bridge.findField(type, "lastReportedPlayWhenReady");
+        exoPlayerField = bridge.findField(type, "exoPlayer");
+        textureViewField = bridge.findField(type, "textureView");
+        surfaceViewField = bridge.findField(type, "surfaceView");
+        loopingField = bridge.findField(type, "looping");
+        Class<?> exoClass = exoPlayerField != null
+                ? exoPlayerField.getType()
+                : bridge.loadClass("androidx.media3.exoplayer.ExoPlayerImpl");
+        exoGetPlaybackState = bridge.findMethod(exoClass, "getPlaybackState", 0);
+        exoGetPlayWhenReady = bridge.findMethod(exoClass, "getPlayWhenReady", 0);
+        exoGetPlaybackParameters = bridge.findMethod(exoClass, "getPlaybackParameters", 0);
     }
 }
 
@@ -382,31 +486,26 @@ final class MessageObjectMembers {
     final Method getSenderId;
 
     MessageObjectMembers(HostBridge bridge, Class<?> type) {
-        this(bridge, type, false);
-    }
-
-    MessageObjectMembers(HostBridge bridge, Class<?> type, boolean niagram1322) {
         isVideo = bridge.findMethod(type, "isVideo", 0);
-        isVideoMessageStatic = bridge.findMethod(type, niagram1322 ? "X4" : "isVideoMessage", 1, m ->
+        isVideoMessageStatic = bridge.findMethod(type, "isVideoMessage", 1, m ->
                 Modifier.isStatic(m.getModifiers()) && m.getParameterTypes()[0].getName().endsWith("$Message"));
-        isMusic = bridge.findMethod(type, niagram1322 ? "R3" : "isMusic", 0);
+        isMusic = bridge.findMethod(type, "isMusic", 0);
         isVoice = bridge.findMethod(type, "isVoice", 0);
-        isRoundVideo = bridge.findMethod(type, niagram1322 ? "q4" : "isRoundVideo", 0);
-        isLivePhoto = bridge.findMethod(type, niagram1322 ? "L3" : "isLivePhoto", 0);
-        getId = bridge.findMethod(type, niagram1322 ? "h1" : "getId", 0);
+        isRoundVideo = bridge.findMethod(type, "isRoundVideo", 0);
+        isLivePhoto = bridge.findMethod(type, "isLivePhoto", 0);
+        getId = bridge.findMethod(type, "getId", 0);
         getDialogId = bridge.findMethod(type, "getDialogId", 0);
-        getDialogIdFromOwner = niagram1322 ? bridge.findMethod(type, "E0", 1, m ->
-                Modifier.isStatic(m.getModifiers()) && m.getReturnType() == long.class) : null;
-        isHiddenSensitive = bridge.findMethod(type, niagram1322 ? "F3" : "isHiddenSensitive", 0);
+        getDialogIdFromOwner = bridge.findMethod(type, "getDialogIdFromOwner", 1);
+        isHiddenSensitive = bridge.findMethod(type, "isHiddenSensitive", 0);
         isSecretMedia = bridge.findMethod(type, "isSecretMedia", 0);
-        getDocument = bridge.findMethod(type, niagram1322 ? "I0" : "getDocument", 0);
-        getDuration = bridge.findMethod(type, niagram1322 ? "O0" : "getDuration", 0);
-        getMusicTitle0 = bridge.findMethod(type, niagram1322 ? "z1" : "getMusicTitle", 0);
-        getMusicTitle1 = bridge.findMethod(type, niagram1322 ? "z1" : "getMusicTitle", 1, m -> m.getParameterTypes()[0] == boolean.class);
+        getDocument = bridge.findMethod(type, "getDocument", 0);
+        getDuration = bridge.findMethod(type, "getDuration", 0);
+        getMusicTitle0 = bridge.findMethod(type, "getMusicTitle", 0);
+        getMusicTitle1 = bridge.findMethod(type, "getMusicTitle", 1, m -> m.getParameterTypes()[0] == boolean.class);
         getMusicTitle = getMusicTitle1 != null ? getMusicTitle1 : getMusicTitle0;
 
-        getMusicAuthor0 = bridge.findMethod(type, niagram1322 ? "B1" : "getMusicAuthor", 0);
-        getMusicAuthor1 = bridge.findMethod(type, niagram1322 ? "B1" : "getMusicAuthor", 1, m -> m.getParameterTypes()[0] == boolean.class);
+        getMusicAuthor0 = bridge.findMethod(type, "getMusicAuthor", 0);
+        getMusicAuthor1 = bridge.findMethod(type, "getMusicAuthor", 1, m -> m.getParameterTypes()[0] == boolean.class);
         getMusicAuthor = getMusicAuthor1 != null ? getMusicAuthor1 : getMusicAuthor0;
 
         captionField = bridge.findField(type, "caption");
@@ -460,22 +559,16 @@ final class MusicServiceMembers {
     final Method onSkipToPrevious;
 
     MusicServiceMembers(HostBridge bridge, Class<?> type) {
-        this(bridge, type, false);
-    }
-
-    MusicServiceMembers(HostBridge bridge, Class<?> type, boolean niagram1322) {
-        Class<?> messageType = bridge.loadClass("org.telegram.messenger.MessageObject");
-        createNotification = bridge.findMethod(type, niagram1322 ? "a" : "createNotification", 2, m ->
-                (niagram1322 ? m.getParameterTypes()[0] == messageType
-                        : m.getParameterTypes()[0].getName().endsWith(".MessageObject")) &&
+        createNotification = bridge.findMethod(type, "createNotification", 2, m ->
+                HostProfile.isMessageObjectType(bridge, m.getParameterTypes()[0]) &&
                         m.getParameterTypes()[1] == boolean.class);
-        updatePlaybackState = bridge.findMethod(type, niagram1322 ? "f" : "updatePlaybackState", 1, m ->
+        updatePlaybackState = bridge.findMethod(type, "updatePlaybackState", 1, m ->
                 m.getParameterTypes()[0] == long.class);
         onStartCommand = bridge.findMethod(type, "onStartCommand", 3);
         onDestroy = bridge.findMethod(type, "onDestroy", 0);
 
-        Class<?> callback = null;
-        if (type != null) {
+        Class<?> callback = bridge.loadClass("org.telegram.messenger.MusicPlayerService$SessionCallback");
+        if (callback == null && type != null) {
             Class<?> callbackBase = bridge.loadClass("android.support.v4.media.session.MediaSessionCompat$Callback");
             if (callbackBase != null) {
                 for (int i = 1; i <= 12; i++) {
@@ -504,6 +597,7 @@ final class PlayerUiMembers {
     final Method checkPlayer;
     final Method contextViewUpdatePlaybackButton;
     final Field contextViewIsMusicField;
+    final Field contextViewSpeedOwnerField;
     final List<Method> contextViewSpeedCallbacks;
     final Field subtitleTextViewField;
     final Field titleTextViewField;
@@ -514,7 +608,6 @@ final class PlayerUiMembers {
     final Field isLocationField;
     final int styleAudioPlayer;
     final List<Method> contextViewClickLambdas;
-    final Method contextViewClick;
     final List<Constructor<?>> contextViewConstructors;
 
     final Constructor<?> alertConstructor;
@@ -534,42 +627,31 @@ final class PlayerUiMembers {
     final Method updateTextureViewPosition;
     final Method updateMessagesVisiblePart;
 
-    PlayerUiMembers(HostBridge bridge, Class<?> contextView, Class<?> alert, NiagramXNames.FragmentContextView names) {
-        this(bridge, contextView, alert, names, false);
-    }
-
-    PlayerUiMembers(HostBridge bridge, Class<?> contextView, Class<?> alert, NiagramXNames.FragmentContextView names, boolean niagram1322) {
+    PlayerUiMembers(HostBridge bridge, Class<?> contextView, Class<?> alert) {
         contextViewClass = contextView;
-        contextViewClick = niagram1322 ? bridge.findMethod(contextView, "i0", 0, m -> m.getReturnType() == void.class) : null;
         alertClass = alert;
         chatActivityClass = bridge.loadClass("org.telegram.ui.ChatActivity");
 
-        checkPlayer = bridge.findMethodOrShape(contextView,
-                niagram1322 ? "Y" : HostBridge.pickName(names != null ? names.checkPlayer : null, "checkPlayer"), 1,
+        checkPlayer = bridge.findMethodOrShape(contextView, "checkPlayer", 1,
                 m -> m.getParameterTypes().length == 1 && m.getParameterTypes()[0] == boolean.class && m.getReturnType() == void.class);
-        contextViewUpdatePlaybackButton = bridge.findMethodOrShape(contextView,
-                niagram1322 ? "y0" : HostBridge.pickName(names != null ? names.updatePlaybackButton : null, "updatePlaybackButton"), 1,
+        contextViewUpdatePlaybackButton = bridge.findMethodOrShape(contextView, "updatePlaybackButton", 1,
                 m -> m.getParameterTypes().length == 1 && m.getParameterTypes()[0] == boolean.class && m.getReturnType() == void.class);
         contextViewIsMusicField = bridge.findField(contextView, "isMusic");
         List<Method> speedCallbacks = new ArrayList<>();
         speedCallbacks.add(bridge.findMethod(contextView, "updateColors", 0));
-        if (niagram1322) {
-            // Slider, tap, menu-dismiss, long press and preset callbacks in Niagram 1322.
-            speedCallbacks.add(bridge.findMethod(contextView, "j0", Float.class, Boolean.class));
-            speedCallbacks.add(bridge.findMethod(contextView, "k0", float[].class));
-            speedCallbacks.add(bridge.findMethod(contextView, "l0", float.class, Boolean.class));
-            speedCallbacks.add(bridge.findMethod(contextView, "m0", 0));
-            speedCallbacks.add(bridge.findMethod(contextView, "n0", int.class));
-        } else {
-            speedCallbacks.addAll(bridge.findMethodsByShape(contextView,
-                    m -> m.getName().startsWith("lambda$createPlaybackSpeedButton$")));
+        speedCallbacks.addAll(bridge.findMethodsByShape(contextView,
+                m -> m.getName().startsWith("lambda$createPlaybackSpeedButton$")));
+        Class<?> speedHelper = bridge.loadClass("org.telegram.ui.Components.FragmentContextView$SpeedHelper");
+        contextViewSpeedOwnerField = bridge.findField(speedHelper, "contextView");
+        if (speedHelper != null) {
+            speedCallbacks.add(bridge.findMethod(speedHelper, "onItemClick", 1));
         }
         speedCallbacks.removeIf(m -> m == null);
         contextViewSpeedCallbacks = Collections.unmodifiableList(speedCallbacks);
         subtitleTextViewField = bridge.findField(contextView, "subtitleTextView");
         titleTextViewField = bridge.findField(contextView, "titleTextView");
         miniPlayerSetText = subtitleTextViewField == null ? null : bridge.findMethod(
-                subtitleTextViewField.getType(), niagram1322 ? "f" : "setText", CharSequence.class, boolean.class);
+                subtitleTextViewField.getType(), "setText", CharSequence.class, boolean.class);
         contextViewMessageField = bridge.findField(contextView, "lastMessageObject");
         currentStyleField = bridge.findField(contextView, "currentStyle");
         isSideMenuedField = bridge.findField(contextView, "isSideMenued");
@@ -579,6 +661,12 @@ final class PlayerUiMembers {
         styleAudioPlayer = (style instanceof Number) ? ((Number) style).intValue() : 0;
 
         List<Method> lambdas = new ArrayList<>();
+        Class<?> clickHelper = bridge.loadClass("org.telegram.ui.Components.FragmentContextView$OnClickHelper");
+        if (clickHelper != null) {
+            Method clickMethod = bridge.findMethod(clickHelper, "onClick", 1,
+                    m -> View.class.equals(m.getParameterTypes()[0]));
+            if (clickMethod != null) lambdas.add(clickMethod);
+        }
         if (contextView != null) {
             try {
                 for (Method m : contextView.getDeclaredMethods()) {
@@ -613,8 +701,8 @@ final class PlayerUiMembers {
         if (alert != null) {
             try {
                 for (Constructor<?> c : alert.getDeclaredConstructors()) {
-                    if (c.getParameterTypes().length == 2 &&
-                            c.getParameterTypes()[0].getName().equals("android.content.Context")) {
+                    Class<?>[] params = c.getParameterTypes();
+                    if (params.length == 2 && Context.class.isAssignableFrom(params[0])) {
                         c.setAccessible(true);
                         alertCtor = c;
                         break;
@@ -648,14 +736,14 @@ final class PlayerUiMembers {
 
         onRemoveFromParent = bridge.findMethod(chatActivityClass, "onRemoveFromParent", 0);
         openPhotoViewerForMessage = bridge.findMethod(chatActivityClass, "openPhotoViewerForMessage", 2);
-        Method texturePosition = bridge.findMethod(chatActivityClass, niagram1322
-                ? NiagramXNames.ChatActivity.updateTextureViewPosition : "updateTextureViewPosition",
+        Method texturePosition = bridge.findMethod(chatActivityClass, "updateTextureViewPosition",
                 boolean.class, boolean.class);
-        updateTextureViewPosition = texturePosition != null || niagram1322 ? texturePosition
+        updateTextureViewPosition = texturePosition != null ? texturePosition
                 : bridge.findMethod(chatActivityClass, "updateTextureViewPosition", 0);
-        updateMessagesVisiblePart = niagram1322
-                ? bridge.findMethod(chatActivityClass, NiagramXNames.ChatActivity.updateMessagesVisiblePart, 0)
-                : bridge.findMethod(chatActivityClass, "updateMessagesVisiblePart", boolean.class);
+        Method visibleWithFlag = bridge.findMethod(chatActivityClass, "updateMessagesVisiblePart", boolean.class);
+        updateMessagesVisiblePart = visibleWithFlag != null
+                ? visibleWithFlag
+                : bridge.findMethod(chatActivityClass, "updateMessagesVisiblePart", 0);
     }
 }
 
@@ -666,12 +754,12 @@ final class HostProfile {
 
     /** 原版 NagramX。 */
     static final String PACKAGE_NAGRAMX = "nu.gpu.nagram";
-    /** NiagramX（HSSkyBoy fork），无宿主原生后台定时播放。 */
-    static final String PACKAGE_NIAGRAMX = "top.nkbe.niagram";
+    /** 官网 Nagram。 */
+    static final String PACKAGE_NAGRAM = "xyz.nextalone.nagram";
 
     /** 受支持宿主，顺序即状态页展示顺序。 */
     static final List<String> SUPPORTED_PACKAGES = Collections.unmodifiableList(
-            Arrays.asList(PACKAGE_NAGRAMX, PACKAGE_NIAGRAMX));
+            Arrays.asList(PACKAGE_NAGRAMX, PACKAGE_NAGRAM));
 
     static boolean isSupportedPackage(String packageName) {
         return packageName != null && SUPPORTED_PACKAGES.contains(packageName);
@@ -679,13 +767,24 @@ final class HostProfile {
 
     static String hostDisplayName(String packageName) {
         if (PACKAGE_NAGRAMX.equals(packageName)) return "NagramX";
-        if (PACKAGE_NIAGRAMX.equals(packageName)) return "NiagramX";
+        if (PACKAGE_NAGRAM.equals(packageName)) return "Nagram";
         return packageName != null ? packageName : "unknown";
+    }
+
+    static boolean isMessageObjectType(HostBridge bridge, Class<?> type) {
+        if (type == null) return false;
+        return type.getName().endsWith(".MessageObject")
+                || type.getName().equals(bridge.resolveClassName("org.telegram.messenger.MessageObject"));
+    }
+
+    static boolean isChatActivityType(HostBridge bridge, Class<?> type) {
+        if (type == null) return false;
+        return type.getName().endsWith(".ChatActivity")
+                || type.getName().equals(bridge.resolveClassName("org.telegram.ui.ChatActivity"));
     }
 
     final HostBridge bridge;
     final int versionCode;
-    final boolean niagram1322;
     final String versionName;
 
     final Class<?> photoViewerClass;
@@ -717,12 +816,14 @@ final class HostProfile {
     private final Method getClientUserId;
 
     private final Class<?> applicationLoaderClass;
+    final Method fileLoaderGetInstance;
     final Method cancelLoadFileByDocument;
+    final Method setLoadingVideoForPlayer;
+    final Method fileLoaderGetClosestPhotoSize;
 
     private HostProfile(
             HostBridge bridge,
             int versionCode,
-            boolean niagram1322,
             String versionName,
             Class<?> photoViewerClass,
             Class<?> mediaControllerClass,
@@ -740,7 +841,6 @@ final class HostProfile {
     ) {
         this.bridge = bridge;
         this.versionCode = versionCode;
-        this.niagram1322 = niagram1322;
         this.versionName = versionName;
         this.photoViewerClass = photoViewerClass;
         this.mediaControllerClass = mediaControllerClass;
@@ -775,80 +875,75 @@ final class HostProfile {
         this.getClientUserId = bridge.findMethod(userConfigClass, "getClientUserId", 0);
 
         this.applicationLoaderClass = bridge.loadClass("org.telegram.messenger.ApplicationLoader");
-        this.cancelLoadFileByDocument = bridge.findMethod(fileLoaderClass, niagram1322 ? "g" : "cancelLoadFile", 1, m ->
+        this.fileLoaderGetInstance = bridge.findMethod(fileLoaderClass, "getInstance", 1, m ->
+                Modifier.isStatic(m.getModifiers()) && m.getParameterTypes()[0] == int.class);
+        this.cancelLoadFileByDocument = bridge.findMethod(fileLoaderClass, "cancelLoadFile", 1, m ->
                 m.getParameterTypes()[0].getName().endsWith("$Document"));
+        this.setLoadingVideoForPlayer = bridge.findMethod(fileLoaderClass, "setLoadingVideoForPlayer", 2, m -> {
+            Class<?>[] p = m.getParameterTypes();
+            return p[0].getName().endsWith("$Document") && p[1] == boolean.class;
+        });
+        this.fileLoaderGetClosestPhotoSize = bridge.findMethod(fileLoaderClass, "getClosestPhotoSizeWithSize", 2);
     }
 
     static HostProfile discover(String packageName, ClassLoader classLoader, ApplicationInfo app,
                                 HostBridge.Logger logger) {
         HostBridge bridge = new HostBridge(classLoader, logger);
+        NagramDexProfile nagramDex = null;
+        if (PACKAGE_NAGRAM.equals(packageName)) {
+            nagramDex = NagramDexProfile.resolve(app, classLoader, logger);
+            if (nagramDex == null || !NagramDexProfile.hasMinimumCore(nagramDex)) {
+                logger.log("Nagram DexKit 核心类解析失败，停止安装 Hook", null);
+                return null;
+            }
+            bridge.bindClasses(nagramDex.classes);
+            bridge.bindMemberAliases(NagramNames.build(nagramDex));
+        }
+
         Class<?> buildConfig = bridge.loadClass("org.telegram.messenger.BuildConfig");
         Class<?> photoViewer = bridge.loadClass("org.telegram.ui.PhotoViewer");
         Class<?> mediaController = bridge.loadClass("org.telegram.messenger.MediaController");
 
-        if (photoViewer == null || mediaController == null) {
+        if (photoViewer == null || mediaController == null || (buildConfig == null && nagramDex == null)) {
             logger.log("宿主必需类不存在，停止安装 Hook", null);
             return null;
         }
-        Field viewerPlayer = bridge.findField(photoViewer, "videoPlayer");
-        Field viewerMessage = bridge.findField(photoViewer, "currentMessageObject");
-        boolean niagram1322 = PACKAGE_NIAGRAMX.equals(packageName) && buildConfig == null
-                && hasObfuscatedPlayerTypes(bridge, photoViewer, mediaController);
-        if (!niagram1322 && buildConfig == null) {
-            logger.log("Niagram 播放器结构未识别，停止安装 Hook", null);
-            return null;
-        }
-        if (niagram1322) {
-            Map<String, String> resolved = NiagramDexClasses.resolve(app, classLoader, logger);
-            if (resolved.isEmpty()) {
-                logger.log("Niagram 混淆类未完整解析，停止安装 Hook", null);
-                return null;
-            }
-            Map<String, String> names = new HashMap<>(resolved);
-            names.put("org.telegram.messenger.MessageObject", viewerMessage.getType().getName());
-            names.put("org.telegram.ui.Components.VideoPlayer", viewerPlayer.getType().getName());
-            bridge.bindClasses(names);
-            logger.log("Niagram 类型锚点：message=" + viewerMessage.getType().getName()
-                    + ", player=" + viewerPlayer.getType().getName(), null);
-        }
 
         int code = -1;
-        for (String field : new String[]{"VERSION_CODE", "OFFICIAL_VERSION_CODE"}) {
-            Object val = bridge.getStaticField(buildConfig, field);
-            if (val instanceof Number) {
-                code = ((Number) val).intValue();
-                break;
+        String name = null;
+        if (buildConfig != null) {
+            for (String field : new String[]{"VERSION_CODE", "OFFICIAL_VERSION_CODE"}) {
+                Object val = bridge.getStaticField(buildConfig, field);
+                if (val instanceof Number) {
+                    code = ((Number) val).intValue();
+                    break;
+                }
+            }
+            for (String field : new String[]{"VERSION_NAME", "OFFICIAL_VERSION_NAME"}) {
+                Object val = bridge.getStaticField(buildConfig, field);
+                if (val instanceof String) {
+                    name = (String) val;
+                    break;
+                }
             }
         }
-
-        String name = niagram1322 ? "Niagram (R8 类型映射)" : null;
-        for (String field : new String[]{"VERSION_NAME", "OFFICIAL_VERSION_NAME"}) {
-            Object val = bridge.getStaticField(buildConfig, field);
-            if (val instanceof String) {
-                name = (String) val;
-                break;
+        if (code < 0 || name == null) {
+            PackageInfo pkgInfo = readPackageInfoQuietly(packageName);
+            if (pkgInfo != null) {
+                if (code < 0) code = readPackageVersionCode(pkgInfo);
+                if (name == null) name = pkgInfo.versionName;
             }
         }
+        if (code < 0) code = 0;
+        if (name == null) name = nagramDex != null ? "R8" : "unknown";
 
-        Class<?> messageObject = niagram1322 ? viewerMessage.getType()
-                : bridge.loadClass("org.telegram.messenger.MessageObject");
-
-        // NiagramX 用 R8 把 ui 包方法名和部分类名搬走，按已验证版本号启用混淆名表
-        boolean obfuscatedNames = NiagramXNames.matches(code);
-        if (obfuscatedNames) {
-            logger.log("命中 NiagramX 混淆名表：versionCode=" + code + ", versionName=" + name, null);
-        }
-
-        PhotoViewerMembers photoMembers = new PhotoViewerMembers(bridge, photoViewer,
-                obfuscatedNames ? new NiagramXNames.PhotoViewer() : null, niagram1322);
-
-        // VideoPlayer 在 NiagramX 里被 -repackageclasses 搬成默认包短名，
-        // 用 PhotoViewer.videoPlayer 字段的类型做锚点，不硬编码短名。
+        Class<?> messageObject = bridge.loadClass("org.telegram.messenger.MessageObject");
+        PhotoViewerMembers photoMembers = new PhotoViewerMembers(bridge, photoViewer, nagramDex);
         Class<?> videoPlayer = photoMembers.videoPlayerField != null
                 ? photoMembers.videoPlayerField.getType()
                 : bridge.loadClass("org.telegram.ui.Components.VideoPlayer");
 
-        MediaControllerMembers media = new MediaControllerMembers(bridge, mediaController, niagram1322);
+        MediaControllerMembers media = new MediaControllerMembers(bridge, mediaController);
         if (media.getInstance == null) {
             logger.log("找不到 MediaController.getInstance()，停止安装 Hook", null);
             return null;
@@ -863,7 +958,6 @@ final class HostProfile {
         return new HostProfile(
                 bridge,
                 code,
-                niagram1322,
                 name,
                 photoViewer,
                 mediaController,
@@ -874,29 +968,30 @@ final class HostProfile {
                 fileLoader,
                 photoMembers,
                 media,
-                new VideoPlayerMembers(bridge, videoPlayer,
-                        obfuscatedNames ? new NiagramXNames.VideoPlayer() : null, niagram1322),
-                new MessageObjectMembers(bridge, messageObject, niagram1322),
-                new MusicServiceMembers(bridge, musicPlayerService, niagram1322),
-                new PlayerUiMembers(bridge, contextView, audioPlayerAlert,
-                        obfuscatedNames ? new NiagramXNames.FragmentContextView() : null, niagram1322)
+                new VideoPlayerMembers(bridge, videoPlayer),
+                new MessageObjectMembers(bridge, messageObject),
+                new MusicServiceMembers(bridge, musicPlayerService),
+                new PlayerUiMembers(bridge, contextView, audioPlayerAlert)
         );
     }
 
-    static boolean hasObfuscatedPlayerTypes(HostBridge bridge, Class<?> viewer, Class<?> controller) {
-        Field player = bridge.findField(viewer, "videoPlayer");
-        Field message = bridge.findField(viewer, "currentMessageObject");
-        if (player == null || message == null || player.getType() == message.getType()
-                || player.getType().isPrimitive() || message.getType().isPrimitive()) return false;
-        Field state = bridge.findField(player.getType(), "lastReportedPlaybackState");
-        Field ready = bridge.findField(player.getType(), "lastReportedPlayWhenReady");
-        return state != null && state.getType() == int.class
-                && ready != null && ready.getType() == boolean.class
-                && bridge.findField(message.getType(), "messageOwner") != null
-                && bridge.findField(message.getType(), "currentAccount") != null
-                && bridge.findMethodOrShape(controller, "getInstance", 0, method ->
-                        Modifier.isStatic(method.getModifiers()) && method.getParameterCount() == 0
-                                && method.getReturnType() == controller) != null;
+    private static PackageInfo readPackageInfoQuietly(String packageName) {
+        if (packageName == null) return null;
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Object app = at.getMethod("currentApplication").invoke(null);
+            if (app instanceof Context) {
+                return ((Context) app).getPackageManager().getPackageInfo(packageName, 0);
+            }
+        } catch (Throwable ignored) {
+            // 桌面单测无 ActivityThread，交由调用方回退默认值
+        }
+        return null;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static int readPackageVersionCode(PackageInfo info) {
+        return info.versionCode;
     }
 
     int getSelectedAccount() {
@@ -912,7 +1007,7 @@ final class HostProfile {
     }
 
     Context getAppContext() {
-        Object val = bridge.getStaticField(applicationLoaderClass, niagram1322 ? "d" : "applicationContext");
+        Object val = bridge.getStaticField(applicationLoaderClass, "applicationContext");
         return (val instanceof Context) ? (Context) val : null;
     }
 
@@ -922,14 +1017,23 @@ final class HostProfile {
 
     boolean canInjectTimerMenu() {
         return photo.setParentActivity != null && (photo.getParentActivity != null || photo.parentActivityField != null)
-                && photo.videoItemField != null;
+                && photo.addVideoMenuItem != null;
+    }
+
+    boolean canManualInjectVideoPlayer() {
+        return media.mcVideoPlayerDelegateClass != null
+                && media.playingMessageField != null
+                && media.videoPlayerField != null
+                && media.playerNumField != null;
     }
 
     boolean canStartBackgroundPlayback() {
         return media.getInstance != null
-                && (media.injectVideoPlayer != null || (niagram1322 && photo.injectToMediaController != null)) &&
-                photo.closePhoto != null && photo.videoPlayerField != null &&
-                player.setDelegate != null && musicPlayerServiceClass != null;
+                && (media.injectVideoPlayer != null || canManualInjectVideoPlayer())
+                && photo.closePhoto != null
+                && photo.videoPlayerField != null
+                && (player.setDelegate != null || player.delegateField != null)
+                && musicPlayerServiceClass != null;
     }
 
     boolean canManagePlaylist() {
@@ -938,6 +1042,27 @@ final class HostProfile {
 
     boolean canDressNotification() {
         return message.isMusic != null && musicService.createNotification != null;
+    }
+
+    boolean setVideoPlayerDelegate(Object videoPlayer, Object delegate) {
+        if (videoPlayer == null) return false;
+        if (player.setDelegate != null) {
+            return bridge.invokeVoid(videoPlayer, player.setDelegate, delegate);
+        }
+        return player.delegateField != null && bridge.setField(videoPlayer, player.delegateField, delegate);
+    }
+
+    Object getVideoPlayerDelegate(Object videoPlayer) {
+        return bridge.getField(videoPlayer, player.delegateField);
+    }
+
+    void resetGoingToShowMessage(Object controller) {
+        if (controller == null) return;
+        if (media.resetGoingToShowMessageObject != null) {
+            bridge.invoke(controller, media.resetGoingToShowMessageObject);
+        } else if (media.goingToShowMessageField != null) {
+            bridge.setField(controller, media.goingToShowMessageField, null);
+        }
     }
 
     String peerName(int account, long peerId) {
@@ -976,7 +1101,6 @@ final class HostProfile {
         return bridge.getField(photoViewer, photo.currentMessageField);
     }
 
-    /** NiagramX 把 PhotoViewer.isVisible() 内联了，先调方法，回退到保留字段。 */
     boolean isPhotoVisible(Object photoViewer) {
         if (photoViewer == null) return false;
         Object val = bridge.invoke(photoViewer, photo.isVisible);
@@ -985,20 +1109,39 @@ final class HostProfile {
         return Boolean.TRUE.equals(field);
     }
 
-    /** NiagramX 把 VideoPlayer.getPlaybackState() 内联了，回退到 lastReportedPlaybackState。 */
     int playbackStateOf(Object videoPlayer) {
         if (videoPlayer == null) return -1;
         Object val = bridge.invoke(videoPlayer, player.getPlaybackState);
         if (val instanceof Number) return ((Number) val).intValue();
+        Object exo = bridge.getField(videoPlayer, player.exoPlayerField);
+        if (exo != null && player.exoGetPlaybackState != null) {
+            Object exoVal = bridge.invoke(exo, player.exoGetPlaybackState);
+            if (exoVal instanceof Number) return ((Number) exoVal).intValue();
+        }
         Object fallback = bridge.getField(videoPlayer, player.playbackStateField);
         return (fallback instanceof Number) ? ((Number) fallback).intValue() : -1;
     }
 
-    /** NiagramX 把 VideoPlayer.getPlayWhenReady() 内联了，回退到 lastReportedPlayWhenReady。 */
+    float playbackSpeedOf(Object videoPlayer) {
+        Object speed = bridge.invoke(videoPlayer, player.getPlaybackSpeed);
+        if (!(speed instanceof Float)) {
+            Object exo = bridge.getField(videoPlayer, player.exoPlayerField);
+            Object parameters = bridge.invoke(exo, player.exoGetPlaybackParameters);
+            speed = bridge.getField(parameters, "speed");
+        }
+        float value = speed instanceof Float ? (Float) speed : Float.NaN;
+        return value > 0 && Float.isFinite(value) ? value : Float.NaN;
+    }
+
     boolean playWhenReadyOf(Object videoPlayer) {
         if (videoPlayer == null) return false;
         Object val = bridge.invoke(videoPlayer, player.getPlayWhenReady);
         if (val instanceof Boolean) return (Boolean) val;
+        Object exo = bridge.getField(videoPlayer, player.exoPlayerField);
+        if (exo != null && player.exoGetPlayWhenReady != null) {
+            Object exoVal = bridge.invoke(exo, player.exoGetPlayWhenReady);
+            if (exoVal instanceof Boolean) return (Boolean) exoVal;
+        }
         Object fallback = bridge.getField(videoPlayer, player.playWhenReadyField);
         return Boolean.TRUE.equals(fallback);
     }
@@ -1030,15 +1173,9 @@ final class HostProfile {
     private boolean isVideoIgnoringMask(Object messageObject) {
         Object owner = bridge.getField(messageObject, message.messageOwnerField);
         if (owner != null) {
-            if (niagram1322 && message.isVideoMessageStatic != null
-                    && MessageIdentityMask.resolve(owner, MessageIdentityMask.Kind.VIDEO) != null) {
-                try {
-                    return Boolean.TRUE.equals(com.shitianyaa.nagramx.videotimer.core.Xp.module()
-                            .getInvoker(message.isVideoMessageStatic)
-                            .setType(io.github.libxposed.api.XposedInterface.Invoker.Type.ORIGIN).invoke(null, owner));
-                } catch (ReflectiveOperationException | RuntimeException ignored) {
-                    // Fall back to normal reflection if the framework cannot invoke the original.
-                }
+            // The playback bar masks the raw owner only after identifying it as a video.
+            if (Boolean.FALSE.equals(MessageIdentityMask.resolve(owner, MessageIdentityMask.Kind.VIDEO))) {
+                return true;
             }
             Object val = bridge.invoke(null, message.isVideoMessageStatic, owner);
             if (val instanceof Boolean) return (Boolean) val;
@@ -1050,10 +1187,13 @@ final class HostProfile {
     String describeGaps() {
         List<String> gaps = new ArrayList<>();
         if (photo.videoItemField == null) gaps.add("PhotoViewer.videoItem");
+        else if (photo.addVideoMenuItem == null) gaps.add("ActionBarMenuItem.addSubItem");
         if (photo.videoPlayerField == null) gaps.add("PhotoViewer.videoPlayer");
         if (photo.closePhoto == null) gaps.add("PhotoViewer.closePhoto");
         if (photo.imagesArrField == null) gaps.add("PhotoViewer.imagesArr");
-        if (media.injectVideoPlayer == null) gaps.add("MediaController.injectVideoPlayer");
+        if (media.injectVideoPlayer == null && !canManualInjectVideoPlayer()) {
+            gaps.add("MediaController.injectVideoPlayer");
+        }
         if (media.cleanupPlayer4 == null) gaps.add("MediaController.cleanupPlayer/4");
         if (media.playMessage == null) gaps.add("MediaController.playMessage");
         if (media.updateVideoState == null) gaps.add("MediaController.updateVideoState");
@@ -1063,7 +1203,7 @@ final class HostProfile {
         if (media.currentPlaylistNumField == null) gaps.add("MediaController.currentPlaylistNum");
         if (media.pipRoundVideoViewField == null) gaps.add("MediaController.pipRoundVideoView");
         if (player.setStreamType == null) gaps.add("VideoPlayer.setStreamType");
-        if (player.setDelegate == null) gaps.add("VideoPlayer.setDelegate");
+        if (player.setDelegate == null && player.delegateField == null) gaps.add("VideoPlayer.setDelegate");
         if (pipRoundVideoViewClass == null) gaps.add("PipRoundVideoView");
         if (musicPlayerServiceClass == null) gaps.add("MusicPlayerService");
         if (message.isMusic == null) gaps.add("MessageObject.isMusic");

@@ -45,6 +45,7 @@ final class VideoPlaylistSheet {
     private final HostStrings strings;
     private final HostBridge.Logger logger;
     private final Class<?> thumbnailClass;
+    private final VideoThumbnailLoader thumbnails;
 
     VideoPlaylistSheet(HostProfile host, HostTheme theme, HostStrings strings, HostBridge.Logger logger) {
         this.host = host;
@@ -53,12 +54,13 @@ final class VideoPlaylistSheet {
         this.strings = strings;
         this.logger = logger;
         thumbnailClass = bridge.loadClass("org.telegram.ui.Components.BackupImageView");
+        thumbnails = new VideoThumbnailLoader(host, logger);
     }
 
     void show(Activity activity, ListenVideoAgent player) {
         try {
             Class<?> type = bridge.loadClass("org.telegram.ui.ActionBar.BottomSheet");
-            Object object = bridge.newInstance(type, (Context) activity, false, null);
+            Object object = VideoSleepTimerSheet.newBottomSheet(bridge, type, activity, false, null);
             if (!(object instanceof Dialog)) throw new IllegalStateException("Host BottomSheet unavailable");
             Dialog sheet = (Dialog) object;
             bridge.invokeNamed(sheet, "setCanDismissWithSwipe", true);
@@ -80,11 +82,21 @@ final class VideoPlaylistSheet {
             QueueViewport viewport = new QueueViewport(activity, player, sheet, maxHeight);
             content.addView(viewport.scroll, new LinearLayout.LayoutParams(-1, maxHeight));
             viewport.updateQueue();
-            sheet.setOnDismissListener(dialog -> viewport.clear());
-            if (bridge.findMethod(type, "setCustomView", 1) == null) throw new IllegalStateException("Host setCustomView unavailable");
-            bridge.invokeNamed(sheet, "setCustomView", content);
+            Runnable queueListener = () -> {
+                if (sheet.isShowing()) viewport.updateQueue();
+            };
+            sheet.setOnDismissListener(dialog -> {
+                player.removeQueueChangedListener(queueListener);
+                viewport.stopRefresh();
+                viewport.clear();
+            });
+            if (!VideoSleepTimerSheet.attachBottomSheetContent(bridge, sheet, content)) {
+                throw new IllegalStateException("Host setCustomView unavailable");
+            }
             bridge.invokeNamed(sheet, "fixNavigationBar");
             sheet.show();
+            player.addQueueChangedListener(queueListener);
+            viewport.startRefresh();
             if (player.isLoadingMedia()) viewport.loadNext();
         } catch (Throwable error) {
             logger.log("打开视频列表失败", error);
@@ -93,6 +105,7 @@ final class VideoPlaylistSheet {
     }
 
     private final class QueueViewport {
+        private static final long REFRESH_MS = 400L;
         final ScrollView scroll;
         private final FrameLayout content;
         private final TextView more;
@@ -108,6 +121,16 @@ final class VideoPlaylistSheet {
         private int viewportHeight;
         private int pendingScroll = -1;
         private boolean initialScrolled;
+        private int lastLoggedQueueSize = -1;
+        private int lastCurrentMessageId = -1;
+        private boolean lastCanLoadMore;
+        private final Runnable refresh = new Runnable() {
+            @Override public void run() {
+                if (!sheet.isShowing()) return;
+                updateQueue();
+                scroll.postDelayed(this, REFRESH_MS);
+            }
+        };
 
         QueueViewport(Activity activity, ListenVideoAgent player, Dialog sheet, int maxHeight) {
             this.player = player;
@@ -139,17 +162,29 @@ final class VideoPlaylistSheet {
         }
 
         void updateQueue() {
+            List<Object> nextQueue = player.queue();
+            boolean canLoad = player.canLoadMore();
+            Object current = player.current();
+            int currentMessageId = host.messageIdOf(current);
+            if (queue == nextQueue && lastCanLoadMore == canLoad
+                    && lastCurrentMessageId == currentMessageId) {
+                return;
+            }
             int top = scrollPosition();
             int index = top / rowHeight;
             int anchor = index < queue.size() ? host.messageIdOf(queue.get(index)) : 0;
-            queue = player.queue();
-            boolean canLoad = player.canLoadMore();
+            queue = nextQueue;
+            lastCanLoadMore = canLoad;
+            lastCurrentMessageId = currentMessageId;
+            if (queue.size() != lastLoggedQueueSize) {
+                lastLoggedQueueSize = queue.size();
+                logger.log("视频列表队列同步：size=" + queue.size() + ", canLoadMore=" + canLoad, null);
+            }
             int tail = queue.size() * rowHeight;
             int height = tail + (canLoad ? footerHeight : 0);
             viewportHeight = Math.min(maxHeight, height);
             if (!initialScrolled) {
                 initialScrolled = true;
-                Object current = player.current();
                 int playingIndex = -1;
                 for (int i = 0; i < queue.size(); i++) {
                     if (player.sameMessage(queue.get(i), current)) {
@@ -220,6 +255,15 @@ final class VideoPlaylistSheet {
             }
         }
 
+        void startRefresh() {
+            scroll.removeCallbacks(refresh);
+            scroll.post(refresh);
+        }
+
+        void stopRefresh() {
+            scroll.removeCallbacks(refresh);
+        }
+
         void loadNext() {
             more.setEnabled(false);
             more.setText(strings.get(scroll.getContext(), "ListenVideoLoading"));
@@ -243,6 +287,7 @@ final class VideoPlaylistSheet {
         private final Map<Integer, Boolean> localCache;
         private final View indicator;
         private final View thumbnail;
+        private final ThumbnailLoadingDrawable thumbnailPlaceholder;
         private final TextView title;
         private final TextView details;
         private final Drawable normalBackground;
@@ -270,7 +315,8 @@ final class VideoPlaylistSheet {
             indicatorSize.leftMargin = dp(context, 5);
             indicatorSize.rightMargin = dp(context, 8);
             addView(indicator, indicatorSize);
-            thumbnail = createThumbnail(context);
+            thumbnail = createThumbnail(context, 8);
+            thumbnailPlaceholder = new ThumbnailLoadingDrawable(thumbnail, theme.activeColor("dialogTextGray2"), 22, bridge);
             addView(thumbnail, new LayoutParams(dp(context, 96), dp(context, 64)));
             LinearLayout labels = new LinearLayout(context);
             labels.setOrientation(LinearLayout.VERTICAL);
@@ -291,14 +337,17 @@ final class VideoPlaylistSheet {
         }
 
         void bind(Object target, boolean playing) {
-            if (message == target && this.playing == playing) return;
-            clear();
+            boolean messageChanged = message != target;
+            if (!messageChanged && this.playing == playing) return;
+            cancelFileCheck();
             message = target;
             this.playing = playing;
             Context context = getContext();
             setBackground(playing ? playingBackground : normalBackground);
             indicator.setVisibility(playing ? View.VISIBLE : View.INVISIBLE);
-            bindThumbnail(thumbnail, target, false);
+            if (messageChanged) {
+                thumbnailPlaceholder.setLoading(bindThumbnail(thumbnail, target, false, thumbnailPlaceholder));
+            }
             title.setTypeface(playing ? theme.bold() : Typeface.DEFAULT);
             title.setText(title(context, target));
             String time = duration(target);
@@ -336,6 +385,11 @@ final class VideoPlaylistSheet {
 
         void clear() {
             message = null;
+            thumbnailPlaceholder.setLoading(false);
+            cancelFileCheck();
+        }
+
+        private void cancelFileCheck() {
             details.animate().cancel();
             details.setAlpha(1f);
             if (fileCheck != null) {
@@ -370,10 +424,6 @@ final class VideoPlaylistSheet {
         return cache != null && messageId != 0 ? cache.get(messageId) : null;
     }
 
-    View createThumbnail(Context context) {
-        return createThumbnail(context, 8);
-    }
-
     View createThumbnail(Context context, int radiusDp) {
         Object thumbnail = bridge.newInstance(thumbnailClass, context);
         if (thumbnail instanceof View) {
@@ -382,59 +432,31 @@ final class VideoPlaylistSheet {
         }
         ImageView fallback = new ImageView(context);
         fallback.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        fallback.setImageDrawable(placeholder(context));
         return fallback;
     }
 
-    void bindThumbnail(View thumbnail, Object message, boolean cover) {
-        if (thumbnailClass == null || !thumbnailClass.isInstance(thumbnail)) return;
-        Object location = thumbnailLocation(message, cover);
-        if (location == null) {
-            bridge.invokeNamed(thumbnail, "setImageDrawable", placeholder(thumbnail.getContext()));
-            return;
+    boolean bindThumbnail(View thumbnail, Object message, boolean cover, Drawable fallback) {
+        if (thumbnailClass == null || !thumbnailClass.isInstance(thumbnail)) {
+            if (thumbnail instanceof ImageView) ((ImageView) thumbnail).setImageDrawable(fallback);
+            return false;
         }
-        String size = cover ? "640_360" : "96_64";
-        if (!cover) bridge.invokeNamed(thumbnail, "setImageDrawable", (Object) null);
-        if (host.niagram1322) bridge.invokeNamed(thumbnail, "t", location, size, null, message);
-        else bridge.invokeNamed(thumbnail, "setImage", location, size, null, 0, message);
-    }
-
-    private Object thumbnailLocation(Object message, boolean cover) {
-        if (host.niagram1322) return bridge.invokeStatic(host.playerUi.alertClass, "c2", message);
-        Object document = bridge.invoke(message, host.message.getDocument);
-        Object thumbs = bridge.getField(document, "thumbs");
-        Object thumb = bridge.invokeStatic(host.fileLoaderClass, "getClosestPhotoSizeWithSize", thumbs, cover ? 640 : 160);
-        return bridge.invokeStatic(bridge.loadClass("org.telegram.messenger.ImageLocation"),
-                "getForDocument", thumb, document);
+        return thumbnails.bind(thumbnail, message, cover, fallback);
     }
 
     void prepareCover(View cover) {
         Object receiver = bridge.invokeNamed(cover, "getImageReceiver");
         if (receiver == null) return;
-        Object hostAnimations = bridge.invokeStatic(bridge.loadClass("org.telegram.messenger.SharedConfig"),
-                host.niagram1322 ? "c" : "animationsEnabled");
-        boolean enabled = android.animation.ValueAnimator.areAnimatorsEnabled() && !Boolean.FALSE.equals(hostAnimations);
-        if (host.niagram1322) bridge.setField(receiver, "crossfadeWithOldImage", enabled);
-        else bridge.invokeNamed(receiver, "setCrossfadeWithOldImage", enabled);
+        // A reused cover must not keep displaying a different video's decoded image.
+        bridge.invokeNamed(receiver, "setCrossfadeWithOldImage", false);
     }
 
     void preloadCover(Object message) {
         if (message == null) return;
-        Object location = thumbnailLocation(message, true);
-        if (location != null && bridge.getField(location, host.niagram1322 ? "g" : "path") == null) {
-            bridge.invokeNamed(fileLoader(message), host.niagram1322 ? "Z" : "loadFile",
+        Object location = thumbnails.resolve(message, 640).image;
+        if (location != null && bridge.getField(location, "path") == null) {
+            bridge.invokeNamed(fileLoader(message), "loadFile",
                     location, message, null, 0, 1);
         }
-    }
-
-    private Drawable placeholder(Context context) {
-        int resource = context.getResources().getIdentifier("msg_video", "drawable", context.getPackageName());
-        Drawable icon = context.getDrawable(resource == 0 ? android.R.drawable.ic_media_play : resource);
-        if (icon != null) {
-            icon = icon.mutate();
-            icon.setTint(theme.color("windowBackgroundWhiteGrayText", 0xFF707579));
-        }
-        return icon;
     }
 
     String title(Context context, Object message) {
@@ -460,12 +482,12 @@ final class VideoPlaylistSheet {
         if (attachPath instanceof String && !((String) attachPath).isEmpty()
                 && new java.io.File((String) attachPath).isFile()) return true;
         Object loader = fileLoader(message);
-        Object file = owner == null ? null : bridge.invokeNamed(loader, host.niagram1322 ? "Q" : "getPathToMessage",
+        Object file = owner == null ? null : bridge.invokeNamed(loader, "getPathToMessage",
                 owner, false, false);
         if (file instanceof java.io.File && ((java.io.File) file).isFile()) return true;
         Object document = bridge.invoke(message, host.message.getDocument);
         for (boolean cache : new boolean[]{false, true}) {
-            Object documentFile = bridge.invokeNamed(loader, host.niagram1322 ? "N" : "getPathToAttach", document, cache);
+            Object documentFile = bridge.invokeNamed(loader, "getPathToAttach", document, cache);
             if (documentFile instanceof java.io.File && ((java.io.File) documentFile).isFile()) return true;
         }
         return false;
@@ -474,7 +496,7 @@ final class VideoPlaylistSheet {
     private Object fileLoader(Object message) {
         Object account = bridge.getField(message, host.message.currentAccountField);
         return account instanceof Number ? bridge.invokeStatic(host.fileLoaderClass,
-                host.niagram1322 ? "H" : "getInstance", ((Number) account).intValue()) : null;
+                "getInstance", ((Number) account).intValue()) : null;
     }
 
     private TextView text(Context context, String value, int size, String color) {

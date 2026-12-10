@@ -11,4 +11,9 @@ public class Handler {
     }
     public void removeCallbacks(Runnable task) {}
     public static void runReopen() { reopen.remove(0).run(); }
+    public static void runPendingReopens() {
+        while (!reopen.isEmpty()) {
+            runReopen();
+        }
+    }
 }

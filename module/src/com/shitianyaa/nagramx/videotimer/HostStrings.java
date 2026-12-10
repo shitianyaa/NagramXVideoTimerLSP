@@ -3,6 +3,7 @@ package com.shitianyaa.nagramx.videotimer;
 import android.content.Context;
 
 import java.util.HashMap;
+import java.util.IllegalFormatException;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -24,6 +25,7 @@ final class HostStrings {
         put("ListenVideo", "听视频", "Listen to video");
         put("ListenVideoBack", "返回画面", "Watch video");
         put("ListenVideoFailed", "暂时无法转入后台播放", "Could not start background playback");
+        put("ListenVideoSeekFailed", "无法跳转播放位置", "Could not seek to this position");
         put("ListenVideoPrevious", "上一个视频", "Previous video");
         put("ListenVideoNext", "下一个视频", "Next video");
         put("ListenVideoPlay", "播放", "Play");
@@ -46,6 +48,7 @@ final class HostStrings {
         put("VideoStoredLocally", "本地完整文件", "Complete local file");
         put("VideoNotStoredLocally", "未完整下载", "Not fully downloaded");
         put("VideoPlaylistOpenFailed", "无法打开所选视频", "Could not open this video");
+        put("VideoWatchOpenFailed", "无法返回视频画面", "Could not return to the video");
         put("VideoSleepTimer", "定时关闭", "Sleep Timer");
         put("AudioSleepTimerCustomHint", "选择音频继续播放的时长，暂停和缓冲时停止计时", "Choose listening time; pauses and buffering do not count");
         put("AudioSleepTimerFinished", "已暂停音频", "Audio paused");
@@ -103,31 +106,36 @@ final class HostStrings {
                 logger.log("读取宿主字符串 " + key + " 失败", t);
             }
         }
-        String[] fallback = FALLBACKS.get(key);
-        if (fallback == null) return key;
-        return chinese ? fallback[0] : fallback[1];
+        return fallback(key);
     }
 
     String format(Context context, String key, Object... args) {
-        try {
-            return String.format(get(context, key), args);
-        } catch (Throwable t) {
-            logger.log("格式化字符串 " + key + " 失败", t);
-            return get(context, key);
-        }
+        return formatOrFallback(key, get(context, key), args);
     }
 
-    String minutes(Context context, int minutes) {
-        Object formatted = bridge.invokeStatic(
-                localeController,
-                "formatPluralString",
-                "Minutes",
-                minutes
-        );
-        if (formatted instanceof CharSequence) {
-            return formatted.toString();
+    String minutes(int minutes) {
+        Object template = bridge.invokeStaticAdaptive(localeController, "getPluralString", "Minutes", minutes);
+        if (!(template instanceof CharSequence)) {
+            template = bridge.invokeStaticAdaptive(localeController, "formatPluralString", "Minutes", minutes);
         }
-        return chinese ? minutes + " 分钟" : minutes + " min";
+        return formatOrFallback("VideoSleepTimerDurationMinutes",
+                template instanceof CharSequence ? template.toString() : null, minutes);
+    }
+
+    private String formatOrFallback(String key, String template, Object... args) {
+        if (template != null && !template.isEmpty() && !template.startsWith("LOC_ERR:")) {
+            try {
+                return String.format(template, args);
+            } catch (IllegalFormatException e) {
+                logger.log("格式化宿主字符串 " + key + " 失败，使用内置文案", e);
+            }
+        }
+        return String.format(fallback(key), args);
+    }
+
+    private String fallback(String key) {
+        String[] templates = FALLBACKS.get(key);
+        return templates == null ? key : templates[chinese ? 0 : 1];
     }
 
     String duration(Context context, int minutes) {

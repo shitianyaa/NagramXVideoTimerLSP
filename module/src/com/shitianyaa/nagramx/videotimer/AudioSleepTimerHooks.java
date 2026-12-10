@@ -1,6 +1,8 @@
 package com.shitianyaa.nagramx.videotimer;
 
 import com.shitianyaa.nagramx.videotimer.core.Xp;
+import io.github.libxposed.api.XposedInterface.ExceptionMode;
+import io.github.libxposed.api.XposedInterface.HookHandle;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -35,21 +37,16 @@ final class AudioSleepTimerHooks implements AudioSleepTimerAgent.Playback {
         menu = new AudioTimerMenu(host, theme, strings, logger, agent, this::prepareCurrent);
     }
 
-    void install() {
-        if (installed || disposed) return;
+    boolean install() {
+        if (installed || disposed) return installed && !disposed;
         if (host.media.audioPlayerField == null || host.media.playMessage == null
                 || host.media.pauseMessage == null || host.message.isMusic == null
                 || host.message.getDocument == null || audioAttribute == null
-                || delegateField == null || host.playerUi.alertConstructor == null) {
-            logger.log("音频定时入口不可用：缺少音频播放器、类型校验、delegate 或原生播放器菜单", null);
-            return;
+                || delegateField == null) {
+            logger.log("音频定时入口不可用：缺少音频播放器、类型校验或 delegate", null);
+            return false;
         }
-        if (!menu.install()) {
-            logger.log("音频定时入口不可用：更多菜单 Hook 安装失败", null);
-            return;
-        }
-        installed = true;
-        Xp.hook(host.media.playMessage, chain -> {
+        HookHandle playHook = Xp.hook(host.media.playMessage, chain -> {
             playDepth++;
             try {
                 Object result = chain.proceed();
@@ -62,18 +59,40 @@ final class AudioSleepTimerHooks implements AudioSleepTimerAgent.Playback {
                 playDepth--;
             }
         });
-        Xp.hook(host.media.pauseMessage, chain -> {
+        HookHandle pauseHook = Xp.hook(host.media.pauseMessage, chain -> {
             Object result = chain.proceed();
             if (Boolean.TRUE.equals(result) || host.media.pauseMessage.getReturnType() == void.class) {
                 agent.observe();
             }
             return result;
         });
-        if (host.media.cleanupPlayer4 != null) Xp.hook(host.media.cleanupPlayer4, chain -> {
+        HookHandle alertHook = Xp.hook(host.playerUi.alertConstructor, ExceptionMode.PROTECTIVE, chain -> {
             Object result = chain.proceed();
-            if (playDepth == 0 && stateDepth == 0 && media.playingMessage() == null) agent.cancel();
+            menu.attach(chain.getThisObject());
             return result;
         });
+        Method show = bridge.findMethod(host.playerUi.alertClass, "show", 0);
+        HookHandle showHook = Xp.hook(show, chain -> {
+            if (host.playerUi.alertClass.isInstance(chain.getThisObject())) menu.attach(chain.getThisObject());
+            return chain.proceed();
+        });
+        // 四参清理存在时必须观察它本身；仅挂二参包装方法会遗漏直接停止。
+        Method cleanup = host.media.cleanupPlayer4 != null ? host.media.cleanupPlayer4 : host.media.cleanupPlayer2;
+        HookHandle stopHook = cleanup == null || Modifier.isStatic(cleanup.getModifiers())
+                || cleanup.getReturnType() != void.class ? null : Xp.hook(cleanup, chain -> {
+                    Object result = chain.proceed();
+                    if (playDepth == 0 && stateDepth == 0 && media.playingMessage() == null) agent.cancel();
+                    return result;
+                });
+        if (playHook == null || pauseHook == null || stopHook == null
+                || !menu.install(alertHook != null || showHook != null)) {
+            for (HookHandle hook : new HookHandle[]{playHook, pauseHook, stopHook, alertHook, showHook}) {
+                if (hook != null) hook.unhook();
+            }
+            logger.log("音频定时入口不可用：播放、停止或更多菜单 Hook 安装失败", null);
+            return false;
+        }
+        installed = true;
         if (host.player.setDelegate != null) Xp.hook(host.player.setDelegate, chain -> {
             Object result = chain.proceed();
             if (chain.getThisObject() == audioPlayer()) attachDelegate(chain.getArg(0));
@@ -83,25 +102,22 @@ final class AudioSleepTimerHooks implements AudioSleepTimerAgent.Playback {
         if (host.photo.updatePlayerState != null) Xp.hook(host.photo.updatePlayerState, chain -> {
             Object result = chain.proceed();
             Object viewer = chain.getThisObject();
+            Object arg0 = chain.getArg(0);
+            Object arg1 = chain.getArg(1);
+            boolean playing = arg0 instanceof Boolean
+                    ? (Boolean) arg0
+                    : Boolean.TRUE.equals(arg1);
+            int state = arg0 instanceof Number
+                    ? ((Number) arg0).intValue()
+                    : (arg1 instanceof Number ? ((Number) arg1).intValue() : -1);
             if (host.isPhotoVisible(viewer) && host.isVideoMessage(host.messageOf(viewer))
-                    && Boolean.TRUE.equals(chain.getArg(0))
-                    && Integer.valueOf(MediaControllerAgent.EXO_STATE_READY).equals(chain.getArg(1))) {
+                    && playing && state == MediaControllerAgent.EXO_STATE_READY) {
                 agent.cancel();
             }
             return result;
         });
-        Xp.hook(host.playerUi.alertConstructor, io.github.libxposed.api.XposedInterface.ExceptionMode.PROTECTIVE,
-                chain -> {
-                    Object result = chain.proceed();
-                    menu.attach(chain.getThisObject());
-                    return result;
-                });
-        Method show = bridge.findMethod(host.playerUi.alertClass, "show", 0);
-        if (show != null) Xp.hook(show, chain -> {
-            if (host.playerUi.alertClass.isInstance(chain.getThisObject())) menu.attach(chain.getThisObject());
-            return chain.proceed();
-        });
         logger.log("音频定时 Hook 已安装（排除聊天语音）", null);
+        return true;
     }
 
     private Object audioPlayer() {
@@ -109,8 +125,9 @@ final class AudioSleepTimerHooks implements AudioSleepTimerAgent.Playback {
     }
 
     private Field findDelegateField() {
-        if (host.player.setDelegate == null) return null;
-        Class<?> type = host.player.setDelegate.getParameterTypes()[0];
+        if (host.player.delegateField != null) return host.player.delegateField;
+        Class<?> type = host.player.delegateType;
+        if (type == null || host.videoPlayerClass == null) return null;
         Field named = bridge.findField(host.videoPlayerClass, "delegate");
         if (named != null && named.getType() == type) return named;
         Field found = null;
@@ -129,7 +146,7 @@ final class AudioSleepTimerHooks implements AudioSleepTimerAgent.Playback {
         if (callback == null || callback.getReturnType() != void.class || Modifier.isStatic(callback.getModifiers())) return false;
         if (hookedDelegates.contains(callback)) return true;
         try {
-            io.github.libxposed.api.XposedInterface.HookHandle handle = Xp.hook(callback, chain -> {
+            HookHandle handle = Xp.hook(callback, chain -> {
                 Object player = audioPlayer();
                 if (disposed || player == null || bridge.getField(player, delegateField) != chain.getThisObject()) {
                     return chain.proceed();

@@ -41,9 +41,12 @@ public final class TestMain {
         testLostPlaybackSession();
         testIdentityMask();
         HookRegressionTest.run();
-        NiagramClassResolutionTest.run();
         AudioSleepTimerTest.run();
         AudioTimerHostTest.run();
+        NagramAliasTest.run();
+        ListenSeekRegressionTest.run();
+        ListenVideoPagingTest.run();
+        ListenVideoCoverTest.run();
 
         System.out.println();
         if (failed == 0) {
