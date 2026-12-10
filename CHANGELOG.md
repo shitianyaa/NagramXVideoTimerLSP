@@ -2,6 +2,19 @@
 
 本项目的版本记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式，并使用[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.3.2] - 2026-12-10
+
+### 兼容
+
+- 支持官网分发的 Nagram，保留 NagramX。使用 NiagramX 的用户可继续安装 1.3.1。
+- 移除模块热重载。更新模块后，强制停止并重新打开宿主即可载入新版本。
+
+### 修复
+
+- 修复 Nagram 听视频列表只显示初始一批视频的问题。可加载同一会话的更早和更新视频，并对重叠条目去重。
+- 按显示尺寸选择视频缩略图，清晰图到达后替换低清预览。加载提示优先使用宿主的圆环。
+- 加固视频切换、进度拖动和返回画面时的播放交接，避免切换或停止后恢复旧视频。
+
 ## [1.3.1] - 2026-11-28
 
 ### 更改
@@ -131,6 +144,7 @@
 - 模块状态页、运行时签名探测、日志和安全停用机制。
 - GitHub Actions 自动构建、检查和标签发布流程。
 
+[1.3.2]: https://github.com/Xposed-Modules-Repo/com.shitianyaa.nagramx.videotimer/releases/tag/10302-1.3.2
 [1.3.1]: https://github.com/Xposed-Modules-Repo/com.shitianyaa.nagramx.videotimer/releases/tag/10301-1.3.1
 [1.3.0]: https://github.com/Xposed-Modules-Repo/com.shitianyaa.nagramx.videotimer/releases/tag/10300-1.3.0
 [1.2.0]: https://github.com/Xposed-Modules-Repo/com.shitianyaa.nagramx.videotimer/releases/tag/10200-1.2.0
