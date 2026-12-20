@@ -23,9 +23,19 @@ import java.util.List;
 final class NagramXHooks {
 
     enum InstallResult {
-        ENABLED,
-        PARTIAL,
-        FAILED
+        ENABLED("音频和视频定时已启用"),
+        AUDIO_ONLY("视频定时未启用，音频定时可用"),
+        VIDEO_ONLY("音频定时未启用，视频定时可用"),
+        FAILED("定时模块启用失败，详情见 LSPosed 日志");
+
+        final String message;
+
+        InstallResult(String message) { this.message = message; }
+
+        static InstallResult of(boolean audio, boolean video) {
+            if (audio) return video ? ENABLED : AUDIO_ONLY;
+            return video ? VIDEO_ONLY : FAILED;
+        }
     }
 
     private final XposedModule module;
@@ -82,12 +92,9 @@ final class NagramXHooks {
     InstallResult install() {
         boolean audioInstalled = audioTimer.install();
         boolean videoInstalled = installVideoHooks();
-        if (audioInstalled && videoInstalled) return InstallResult.ENABLED;
-        if (audioInstalled || videoInstalled) {
-            Xp.log("定时模块部分启用");
-            return InstallResult.PARTIAL;
-        }
-        return InstallResult.FAILED;
+        InstallResult result = InstallResult.of(audioInstalled, videoInstalled);
+        if (result != InstallResult.ENABLED) Xp.log(result.message);
+        return result;
     }
 
     private boolean installVideoHooks() {
@@ -158,6 +165,7 @@ final class NagramXHooks {
         hookPlaylistThumbnails();
 
         Xp.log("Hook 安装完成：version=" + host.versionName + "/" + host.versionCode +
+                ", roundPip=" + (host.media.showRoundPip != null) +
                 ", playlist=" + host.canManagePlaylist() +
                 ", 通知=" + host.canDressNotification() +
                 ", 缺失=" + host.describeGaps());
@@ -219,7 +227,11 @@ final class NagramXHooks {
     private void onTimerExpired() {
         Xp.log("定时到期，暂停视频");
         if (session.isBackgroundActive()) {
+            Object message = media.playingMessage();
             media.pausePlayback();
+            if (message != null && media.playingMessage() == message && host.isVideoMessage(message)) {
+                media.closeRoundVideoOverlay(media.controller());
+            }
         }
         Object photoViewer = host.bridge.invoke(null, host.photo.getInstance);
         if (photoViewer != null) {
@@ -336,6 +348,17 @@ final class NagramXHooks {
     }
 
     private void hookRoundVideoOverlay() {
+        if (host.media.showRoundPip != null) {
+            intercept(host.media.showRoundPip, chain -> {
+                // playMessage can request PiP before it publishes the new playing message.
+                if (!session.isBackgroundActive()
+                        || (guardDepth(changingTrack) == 0 && !host.isVideoMessage(media.playingMessage()))) {
+                    return chain.proceed();
+                }
+                media.closeRoundVideoOverlay(chain.getThisObject());
+                return null;
+            });
+        }
         if (host.media.setCurrentVideoVisible != null) {
             intercept(host.media.setCurrentVideoVisible, chain -> {
                 if (session.isBackgroundActive()) {

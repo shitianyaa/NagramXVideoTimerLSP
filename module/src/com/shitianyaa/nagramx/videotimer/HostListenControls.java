@@ -38,6 +38,8 @@ final class HostListenControls {
     private final int timeColor;
     private final Class<?> themeClass;
     private Object speedIcon;
+    private Method speedSetter;
+    private Method progressSetter;
     private View[] speedOptions;
 
     HostListenControls(Context context, HostProfile host, HostTheme theme, HostStrings strings, int tint, int accent) {
@@ -160,6 +162,7 @@ final class HostListenControls {
             speedIcon = bridge.newInstance("org.telegram.ui.Components.SpeedIconDrawable");
         }
         if (speedIcon instanceof Drawable) {
+            speedSetter = animatedSetter(bridge, speedIcon.getClass(), "setValue");
             applySpeedIconColor(timeColor);
             bridge.invokeNamed(menu, "setIcon", speedIcon);
         } else {
@@ -202,7 +205,7 @@ final class HostListenControls {
         if (speedIcon != null) {
             boolean customSpeed = Math.abs(speed - 1f) >= 0.05f;
             applySpeedIconColor(customSpeed ? theme.color("player_buttonActive", accent) : timeColor);
-            bridge.invokeNamed(speedIcon, "setValue", speed, animated);
+            applyAnimatedValue(bridge, speedIcon, speedSetter, speed, animated);
         }
         if (speedOptions == null) return;
         for (int i = 0; i < speedOptions.length; i++) {
@@ -265,6 +268,8 @@ final class HostListenControls {
             return null;
         });
         if (!bridge.invokeVoid(view, setter, callback)) return hidden();
+        progressSetter = animatedSetter(bridge, view.getClass(), "setProgress");
+        if (progressSetter == null) progressSetter = bridge.findMethod(view.getClass(), "setProgress", float.class);
         bridge.invokeNamed(view, "setReportChanges", true);
         bridge.invokeNamed(view, "setLineWidth", 4);
         bridge.invokeNamed(view, "setOuterColor", theme.color("player_progress", accent));
@@ -273,7 +278,19 @@ final class HostListenControls {
     }
 
     void updateProgress(View view, float position, boolean animated) {
-        bridge.invokeNamed(view, "setProgress", position, animated);
+        applyAnimatedValue(bridge, view, progressSetter, position, animated);
+    }
+
+    static Method animatedSetter(HostBridge bridge, Class<?> owner, String name) {
+        Method setter = bridge.findMethod(owner, name, float.class, boolean.class);
+        return setter != null ? setter : bridge.findMethod(owner, name, boolean.class, float.class);
+    }
+
+    static void applyAnimatedValue(HostBridge bridge, Object target, Method setter, float value, boolean animated) {
+        if (setter == null) return;
+        if (setter.getParameterCount() == 1) bridge.invokeVoid(target, setter, value);
+        else if (setter.getParameterTypes()[0] == boolean.class) bridge.invokeVoid(target, setter, animated, value);
+        else bridge.invokeVoid(target, setter, value, animated);
     }
 
     private View menu(String label, int color) {

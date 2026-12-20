@@ -536,7 +536,67 @@ final class NagramAliasTest {
         return new NagramDexProfile(cls, meth, fld);
     }
 
+    static final class Peer {}
+    static final class InputPeer {}
+
+    static final class FakeDialogObject {
+        static long a(Peer peer) { return -42L; }
+        static long a(InputPeer peer) { throw new AssertionError("Wrong peer overload"); }
+    }
+
+    private static void testPeerDialogId() {
+        NagramDexProfile profile = new NagramDexProfile(
+                Collections.singletonMap(NagramDexProfile.KEY_DLGO, FakeDialogObject.class.getName()),
+                Collections.singletonMap("dlgo.getPeerDialogId", methodSpec(FakeDialogObject.class,
+                        "a", Collections.singletonList(Peer.class.getName()))), Collections.emptyMap());
+        HostBridge bridge = new HostBridge(NagramAliasTest.class.getClassLoader(), (m, t) -> {});
+        for (NagramDexProfile source : Arrays.asList(profile, NagramDexProfile.fromProperties(profile.toProperties()))) {
+            bridge.bindClasses(source.classes);
+            bridge.bindMemberAliases(NagramNames.build(source));
+            Class<?> owner = bridge.loadClass(NagramDexProfile.KEY_DLGO);
+            Method method = bridge.findMethod(owner, "getPeerDialogId", 1);
+            String path = source == profile ? "首次解析" : "缓存恢复";
+            TestMain.check(path + "绑定 Peer 方法并保留负会话 ID",
+                    Long.valueOf(-42L).equals(bridge.invoke(null, method, new Peer())));
+            TestMain.check(path + "不混用 InputPeer 重载",
+                    bridge.findMethod(owner, "getPeerDialogId", InputPeer.class) == null);
+        }
+    }
+
+    static final class PlaybackControls {
+        float value;
+        boolean animated;
+        void setValue(float value, boolean animated) { this.value = value; this.animated = animated; }
+        void setProgress(boolean animated, float value) { setValue(value, animated); }
+        void setProgress(float value) { setValue(value, false); }
+    }
+
+    private static void testPlaybackControls() {
+        HostBridge bridge = new HostBridge(NagramAliasTest.class.getClassLoader(), (m, t) -> {});
+        PlaybackControls controls = new PlaybackControls();
+        HostListenControls.applyAnimatedValue(bridge, controls,
+                HostListenControls.animatedSetter(bridge, PlaybackControls.class, "setValue"), 1.5f, true);
+        TestMain.check("普通倍速控件按值和动画标记传参", controls.value == 1.5f && controls.animated);
+        HostListenControls.applyAnimatedValue(bridge, controls,
+                HostListenControls.animatedSetter(bridge, PlaybackControls.class, "setProgress"), 0.3f, false);
+        TestMain.check("Telegram 进度控件兼容动画标记在前", controls.value == 0.3f && !controls.animated);
+        HostListenControls.applyAnimatedValue(bridge, controls,
+                bridge.findMethod(PlaybackControls.class, "setProgress", float.class), 0.8f, true);
+        TestMain.check("单参进度控件直接设置值", controls.value == 0.8f && !controls.animated);
+    }
+
     static void run() {
+        testPlaybackControls();
+        testPeerDialogId();
+        List<String> wrappers = Arrays.asList("other", "viewer");
+        List<String> single = Collections.singletonList("viewer");
+        TestMain.check("同签名菜单方法按视频查看器调用消歧",
+                single.equals(NagramDexResolver.menuItemCandidates(wrappers, "viewer"::equals)));
+        TestMain.check("唯一菜单方法无需额外调用证据",
+                single.equals(NagramDexResolver.menuItemCandidates(single, name -> false)));
+        TestMain.check("菜单方法无证据或仍有歧义时不猜测",
+                NagramDexResolver.menuItemCandidates(wrappers, name -> false).isEmpty()
+                && NagramDexResolver.menuItemCandidates(wrappers, name -> true).size() > 1);
         System.out.println("\n[NagramAliasTest] R8 别名、DexKit 缓存、自适应调用与手动转交");
         testPackageConstants();
         testDexProfileCacheAndFingerprint();
@@ -551,6 +611,17 @@ final class NagramAliasTest {
     }
 
     private static void testPackageConstants() {
+        TestMain.check("原版 Telegram 主进程使用混淆绑定",
+                HostProfile.isSupportedPackage("org.telegram.messenger")
+                        && HostProfile.usesDexKit("org.telegram.messenger")
+                        && "Telegram".equals(HostProfile.hostDisplayName("org.telegram.messenger")));
+        TestMain.check("排除 Telegram 子进程及其他包名",
+                !HostProfile.isSupportedPackage("org.telegram.messenger:push")
+                        && !HostProfile.isSupportedPackage("org.telegram.messenger.web")
+                        && !HostProfile.usesDexKit("top.nkbe.niagram"));
+        TestMain.check("保留 Nagram 混淆绑定和 NagramX 原名绑定",
+                HostProfile.usesDexKit(HostProfile.PACKAGE_NAGRAM)
+                        && !HostProfile.usesDexKit(HostProfile.PACKAGE_NAGRAMX));
         TestMain.check("支持官方 Nagram 包名",
                 HostProfile.isSupportedPackage(HostProfile.PACKAGE_NAGRAMX)
                         && HostProfile.isSupportedPackage(HostProfile.PACKAGE_NAGRAM)
@@ -599,6 +670,20 @@ final class NagramAliasTest {
                             && "O0".length() == 2);
             TestMain.check("APK 指纹变化后缓存失效", NagramDexProfile.readCache(cache, fp + "diff") == null);
 
+            File split = new File(dir, "split_config.arm64_v8a.apk");
+            split.deleteOnExit();
+            try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(split))) {
+                out.putNextEntry(new ZipEntry("lib/arm64-v8a/libtest.so"));
+                out.write(new byte[]{1, 2});
+                out.closeEntry();
+            }
+            String bundle = NagramDexProfile.dexFingerprint(Arrays.asList(fakeApk, split));
+            TestMain.check("Telegram 无 DEX 配置分包保留主包指纹并区分安装组合",
+                    bundle.startsWith(fp + "|" + split.getName() + "#")
+                            && NagramDexProfile.readCache(cache, bundle) == null);
+            NagramDexProfile.writeCache(cache, bundle, profile);
+            TestMain.check("分包组合不变时命中缓存", NagramDexProfile.readCache(cache, bundle) != null);
+            NagramDexProfile.writeCache(cache, fp, profile);
             Properties stale = new Properties();
             try (FileInputStream in = new FileInputStream(cache)) {
                 stale.load(in);

@@ -33,6 +33,7 @@ final class NagramNames {
         prefixes.put("apa", NagramDexProfile.KEY_APA);
         prefixes.put("apc", NagramDexProfile.KEY_APC);
         prefixes.put("nc", NagramDexProfile.KEY_NC);
+        prefixes.put("dlgo", NagramDexProfile.KEY_DLGO);
         prefixes.put("bs", NagramDexProfile.KEY_BS);
         prefixes.put("np", NagramDexProfile.KEY_NP);
         prefixes.put("io", NagramDexProfile.KEY_IO);

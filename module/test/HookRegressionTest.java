@@ -58,6 +58,11 @@ final class HookRegressionTest {
         classes.put(NagramDexProfile.KEY_APC, ThumbnailCell.class.getName());
         classes.put(NagramDexProfile.KEY_IL, (r8Host ? R8ThumbnailLoader.class : ThumbnailLoader.class).getName());
         if (r8Host) {
+            classes.put(NagramDexProfile.KEY_PRVV, ModernPip.class.getName());
+            methods.put("mc.showRoundPip", methodSpec(MediaController.class, "w0", Bitmap.class.getName()));
+            methods.put("prvv.close", methodSpec(ModernPip.class, "b"));
+            fields.put("mc.pipRoundVideoView", new NagramDexProfile.FieldSpec(
+                    MediaController.class.getName(), "I0", ModernPip.class.getName()));
             classes.put(NagramDexProfile.KEY_FCV, barClass.getName());
             classes.put(NagramDexProfile.KEY_FCV_CLICK, R8PlaybackBar.Click.class.getName());
             classes.put(NagramDexProfile.KEY_FCV_SPEED, R8PlaybackBar.Speed.class.getName());
@@ -738,8 +743,40 @@ final class HookRegressionTest {
         BitmapFactory.nextDecoded = null;
     }
 
+    private void verifyRoundOverlay(boolean modern) throws Throwable {
+        start(new MessageObject(1), new MessageObject(2));
+        Method expire = NagramXHooks.class.getDeclaredMethod("onTimerExpired");
+        expire.setAccessible(true);
+        if (modern) {
+            call(controller, "w0", new Class<?>[]{Bitmap.class}, (Object) null);
+            TestMain.check("后台听视频阻止新版圆窗", controller.I0 == null);
+            controller.showBeforeMessage = true;
+            call(controller, "playMessage", new Class<?>[]{MessageObject.class, boolean.class},
+                    new MessageObject(4), false);
+            TestMain.check("切换视频尚未写入当前消息时也阻止圆窗", controller.I0 == null);
+            ModernPip pip = controller.I0 = new ModernPip();
+            pip.fail = true;
+            expire.invoke(hooks);
+            TestMain.check("关窗失败保留引用", controller.I0 == pip);
+            pip.fail = false;
+            expire.invoke(hooks);
+            TestMain.check("到期关闭新版圆窗", pip.closed && controller.I0 == null);
+            controller.playingMessageObject = new MessageObject(3) {
+                @Override boolean isRoundVideo() { return true; }
+            };
+            call(controller, "w0", new Class<?>[]{Bitmap.class}, (Object) null);
+            TestMain.check("放行圆形视频消息", controller.I0 != null);
+        } else {
+            MediaController.LegacyPip pip = controller.pipRoundVideoView = new MediaController.LegacyPip();
+            expire.invoke(hooks);
+            TestMain.check("到期直接关闭旧版圆窗", pip.closed && controller.pipRoundVideoView == null);
+        }
+    }
+
     static void run() {
         try {
+            new HookRegressionTest(true, true).verifyRoundOverlay(true);
+            new HookRegressionTest(true).verifyRoundOverlay(false);
             verifyCancelledHandoffs();
             verifyReturnToVideoTimeline();
             verifyStopAfterViewerAdoption(false);
@@ -1093,7 +1130,23 @@ final class HookRegressionTest {
 
 // Host fixtures omit fork-only fields. playMessage reproduces the original host's
 // cleanup(false) -> clearPlaylist -> create video player sequence (4335a2e).
+class ModernPip {
+    boolean closed, fail;
+    void b() {
+        if (fail) throw new IllegalStateException();
+        closed = true;
+    }
+}
+
 class MediaController {
+    boolean showBeforeMessage;
+    ModernPip I0;
+    void w0(Bitmap bitmap) { I0 = new ModernPip(); }
+    LegacyPip pipRoundVideoView;
+    static class LegacyPip {
+        boolean closed;
+        void close(boolean animated) { closed = !animated; }
+    }
     static MediaController instance;
     VideoPlayer videoPlayer;
     Object audioPlayer;
@@ -1152,6 +1205,7 @@ class MediaController {
             videoPlayer = new VideoPlayer();
             videoPlayer.position = message.audioProgressMs;
         }
+        if (showBeforeMessage) HookRegressionTest.current.call(this, "w0", new Class<?>[]{Bitmap.class}, (Object) null);
         playingMessageObject = message;
         isPaused = false;
         if (cleanupOnTrackNotification) {

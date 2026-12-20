@@ -9,6 +9,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.RippleDrawable;
+import android.util.SparseArray;
 import android.view.SurfaceView;
 import android.view.TextureView;
 import android.view.View;
@@ -43,26 +44,33 @@ import java.util.Set;
 import java.util.function.Predicate;
 
 /**
- * 基于 DexKit 求解官网 Nagram 的混淆类、方法与字段布局。
+ * 基于 DexKit 求解 Nagram 和 Telegram 的混淆类、方法与字段布局。
  */
 final class NagramDexResolver {
 
     private NagramDexResolver() {
     }
 
-    static NagramDexProfile resolve(DexKitBridge dex, HostBridge.Logger logger) {
+    static NagramDexProfile resolve(DexKitBridge dex, ClassLoader loader, HostBridge.Logger logger, java.util.function.IntConsumer progress) {
         ResolverState s = new ResolverState(dex, logger);
+        progress.accept(1);
         if (!resolveCoreAndControllerClasses(s)) return null;
+        progress.accept(2);
         if (!resolveMediaAndPlayerClasses(s)) return null;
+        progress.accept(3);
         resolveUiClasses(s);
+        progress.accept(4);
         if (!resolvePlayerAndPhotoMembers(s)) return null;
+        progress.accept(5);
         resolveAudioServiceAndMediaMembers(s);
+        progress.accept(6);
         resolveUiWidgetMembers(s);
-        resolveMessengerUtilMembers(s);
+        progress.accept(7);
+        resolveMessengerUtilMembers(s, loader);
         NagramDexProfile profile = new NagramDexProfile(s.classes, s.methods, s.fields);
         List<String> missing = profile.missingCoreKeys();
         if (!missing.isEmpty()) {
-            logger.log("Nagram DexKit 缺少核心符号：" + String.join(", ", missing), null);
+            logger.log("DexKit 缺少核心符号：" + String.join(", ", missing), null);
             return null;
         }
         return profile;
@@ -79,6 +87,13 @@ final class NagramDexResolver {
         return audio.size() == 1 && video.size() == 1 && audio.get(0).equals(video.get(0)) ? audio.get(0) : null;
     }
 
+    static <T> List<T> menuItemCandidates(List<T> candidates, Predicate<T> usedByViewer) {
+        if (candidates.size() < 2) return candidates;
+        List<T> matches = new ArrayList<>(candidates);
+        matches.removeIf(usedByViewer.negate());
+        return matches;
+    }
+
     static <T> List<T> documentGetterCandidates(List<T> getters, Predicate<T> calledByPlay, Predicate<T> calledByVideo) {
         if (getters.size() < 2) return getters;
         List<T> played = new ArrayList<>(getters);
@@ -92,7 +107,7 @@ final class NagramDexResolver {
     private static boolean resolveCoreAndControllerClasses(ResolverState s) {
         ClassData cm = s.getClass(NagramDexProfile.KEY_CM);
         if (cm == null || cm.getSuperClass() == null) {
-            s.logger.log("Nagram 缺少 ConnectionsManager 或 BaseController", null);
+            s.logger.log("宿主缺少 ConnectionsManager 或 BaseController", null);
             return false;
         }
         ClassData bc = cm.getSuperClass();
@@ -815,18 +830,20 @@ final class NagramDexResolver {
         MethodData moRvDoc = s.unique(s.methods(mo, m -> s.isStatic(m)
                 && m.getParamTypeNames().equals(Collections.singletonList("org.telegram.tgnet.TLRPC$Document"))
                 && "boolean".equals(m.getReturnTypeName())
-                && s.readsNamedField(m, "org.telegram.tgnet.TLRPC$DocumentAttribute", "voice")
-                && s.usingStrings(m).isEmpty()), "mo.isRoundDoc");
+                && s.readsNamedField(m, "org.telegram.tgnet.TLRPC$DocumentAttribute", "round_message")
+                && s.usingStrings(m).contains("video/mp4")), "mo.isRoundDoc");
         MethodData moRvSt = s.unique(s.methods(mo, m -> s.isStatic(m)
                 && m.getParamTypeNames().equals(Collections.singletonList("org.telegram.tgnet.TLRPC$Message"))
                 && "boolean".equals(m.getReturnTypeName()) && s.invokesMethod(m, moRvDoc)), "mo.isRoundSt");
         s.putMethod("mo.isRoundVideo", s.unique(s.methods(mo, m -> !s.isStatic(m)
                 && m.getParamCount() == 0 && "boolean".equals(m.getReturnTypeName())
-                && s.invokedMethods(m).size() == 1 && s.readFields(m).size() == 1
-                && s.invokesMethod(m, moRvSt)), "mo.isRoundVideo"));
+                && s.invokesMethod(m, moRvSt) && s.readsField(m, s.getFieldByKey(mo, "mo.messageOwner"))
+                && s.writeFieldsOf(m, mo.getName(), "byte").size()
+                        + s.writeFieldsOf(m, mo.getName(), "int").size() == 1), "mo.isRoundVideo"));
         s.putMethod("mo.isSecretMedia", s.unique(s.methods(mo, m -> !s.isStatic(m)
                 && m.getParamCount() == 0 && "boolean".equals(m.getReturnTypeName())
                 && s.readsNamedField(m, "org.telegram.tgnet.TLRPC$Message", "ttl")
+                && !s.invokes(m, Math.class.getName(), "max", "(int,int)int")
                 && s.invokesMethod(m, moVidSt)), "mo.isSecretMedia"));
         if (pvUpd != null) {
             s.putField("mo.caption", s.unique(s.readFieldsOf(pvUpd, mo.getName(), CharSequence.class.getName()), "mo.caption"));
@@ -896,9 +913,40 @@ final class NagramDexResolver {
                 && TextureView.class.getName().equals(m.getParamTypeNames().get(0))
                 && FrameLayout.class.getName().equals(m.getParamTypeNames().get(2))
                 && "boolean".equals(m.getParamTypeNames().get(3))), "mc.setTextureView"));
-        MethodData mcSetCvv = prvvShow == null ? null : s.putMethod("mc.setCurrentVideoVisible", s.unique(s.methods(mc, m -> !s.isStatic(m)
+        // Recent hosts create the round window in a controller helper shared by
+        // playMessage and setTextureView. R8 can inline closeRoundPip into its callers.
+        MethodData showPip = prvv == null && mcSetTv != null ? s.putMethod("mc.showRoundPip",
+                s.unique(s.methods(mc, m -> !s.isStatic(m) && "void".equals(m.getReturnTypeName())
+                        && m.getParamTypeNames().equals(Collections.singletonList(Bitmap.class.getName()))
+                        && s.invokesMethod(mcSetTv, m)
+                        && s.invokesDescriptorOnClass(m, vp.getName(), "(android.view.TextureView)void")),
+                        "mc.showRoundPip")) : null;
+        MethodData show = showPip != null ? showPip : prvvShow;
+        MethodData mcSetCvv = show == null ? null : s.putMethod("mc.setCurrentVideoVisible", s.unique(s.methods(mc, m -> !s.isStatic(m)
                 && m.getParamTypeNames().equals(Collections.singletonList("boolean"))
-                && s.invokesMethod(m, prvvShow)), "mc.setCurrentVideoVisible"));
+                && "void".equals(m.getReturnTypeName())
+                && s.invokesMethod(m, show)), "mc.setCurrentVideoVisible"));
+        if (showPip != null && mcSetCvv != null) {
+            FieldData pip = s.unique(s.fields(mc, f -> !s.isStatic(f)
+                    && s.writesField(showPip, f) && s.readsField(showPip, f)
+                    && s.readsField(mcSetCvv, f)
+                    && s.invokes(showPip, f.getTypeName(), "<init>", "()void")), "mc.roundPip");
+            if (pip != null) {
+                s.putField("mc.pipRoundVideoView", pip);
+                s.putClass(NagramDexProfile.KEY_PRVV, s.getClass(pip.getTypeName()));
+                // R8 may inline closeRoundPip or retain the controller helper.
+                MethodData closer = mcSetCvv;
+                if (!s.writesField(mcSetCvv, pip)) {
+                    closer = s.unique(s.methods(mc, m -> !s.isStatic(m) && m.getParamCount() == 0
+                            && "void".equals(m.getReturnTypeName()) && s.invokesMethod(mcSetCvv, m)
+                            && s.readsField(m, pip) && s.writesField(m, pip)), "mc.closeRoundPip");
+                }
+                if (closer != null) {
+                    s.putMethod("prvv.close", s.unique(s.invokedMethods(closer, pip.getTypeName(), 0, "void"),
+                            "prvv.close"));
+                }
+            }
+        }
         s.putMethod("mc.getDuration", s.unique(s.methods(mc, m -> !s.isStatic(m)
                 && m.getParamTypeNames().equals(Collections.singletonList(mo.getName()))
                 && "long".equals(m.getReturnTypeName())), "mc.getDuration"));
@@ -955,7 +1003,7 @@ final class NagramDexResolver {
             }
             s.putField("mc.downloading", s.unique(dl, "mc.downloading"));
         }
-        if (mcSetCvv != null) {
+        if (mcSetCvv != null && showPip == null) {
             s.putField("mc.pipSwitchingState", s.unique(s.writeFieldsOf(mcSetCvv, mc.getName(), "int"), "mc.pipSwitchingState"));
         }
         List<FieldData> mcVideoPlayers = s.readFieldsOf(mcUpdateVideoState, mc.getName(), vp.getName());
@@ -1182,7 +1230,9 @@ final class NagramDexResolver {
             s.putMethod("mmcBuilder.putString", s.unique(s.methods(mmcBld, m -> !s.isStatic(m)
                     && m.getParamTypeNames().equals(Arrays.asList("java.lang.String", "java.lang.String"))
                     && "void".equals(m.getReturnTypeName())
-                    && s.invokes(m, "android.os.BaseBundle", "putString", null)), "mmcBuilder.putString"));
+                    && (s.invokes(m, "android.os.BaseBundle", "putString", null)
+                        || s.invokes(m, "android.os.Bundle", "putCharSequence", "(java.lang.String,java.lang.CharSequence)void"))),
+                    "mmcBuilder.putString"));
         }
 
         if (scb != null) {
@@ -1318,7 +1368,9 @@ final class NagramDexResolver {
 
         // FragmentContextView + TextViewSwitcher + Speed + Click
         MethodData sidSetVal = sid == null ? null : s.putMethod("sid.setValue", s.unique(s.methods(sid, m -> !s.isStatic(m)
-                && m.getParamTypeNames().equals(Arrays.asList("float", "boolean"))), "sid.setValue"));
+                && "void".equals(m.getReturnTypeName())
+                && (m.getParamTypeNames().equals(Arrays.asList("float", "boolean"))
+                    || m.getParamTypeNames().equals(Arrays.asList("boolean", "float")))), "sid.setValue"));
         if (fcv != null) {
             if (sid != null) {
                 s.putField("fcv.speedDrawable", s.unique(s.fields(fcv, f -> sid.getName().equals(f.getTypeName())), "fcv.speedDrawable"));
@@ -1574,10 +1626,15 @@ final class NagramDexResolver {
         }
 
         if (abmi != null && abmsi != null) {
-            s.putMethod("abmi.addSubItem", s.unique(s.methods(abmi, m -> !s.isStatic(m)
+            List<MethodData> menuItems = s.methods(abmi, m -> !s.isStatic(m)
                     && (m.getParamTypeNames().equals(Arrays.asList("int", "int", CharSequence.class.getName()))
                     || m.getParamTypeNames().equals(Arrays.asList("int", "int", String.class.getName())))
-                    && abmsi.getName().equals(m.getReturnTypeName())), "abmi.addSubItem"));
+                    && abmsi.getName().equals(m.getReturnTypeName()));
+            // Some builds retain two wrappers with identical signatures but different flags.
+            ClassData viewer = s.getClass(NagramDexProfile.KEY_PV);
+            s.putMethod("abmi.addSubItem", s.unique(menuItemCandidates(menuItems, item ->
+                    viewer != null && viewer.getMethods().stream().anyMatch(m -> s.invokesMethod(m, item))),
+                    "abmi.addSubItem"));
             if (abpw != null) {
                 s.putMethod("abmi.closeSubMenu", s.unique(s.methods(abmi, m -> !s.isStatic(m)
                         && m.getParamCount() == 0 && "void".equals(m.getReturnTypeName())
@@ -1627,9 +1684,15 @@ final class NagramDexResolver {
         }
 
         if (sbv != null && sbvd != null) {
+            List<MethodData> setters = s.methods(sbv, m -> "setProgress".equals(m.getName())
+                    && m.getParamTypeNames().equals(Collections.singletonList("float")));
+            MethodData wrapper = setters.size() == 1 ? setters.get(0) : null;
             s.putMethod("sbv.setProgress", s.unique(s.methods(sbv, m -> !s.isStatic(m)
-                    && m.getParamTypeNames().equals(Arrays.asList("float", "boolean"))
-                    && s.invokes(m, View.class.getName(), "invalidate", "()void")), "sbv.setProgress"));
+                    && "void".equals(m.getReturnTypeName())
+                    && ((m.getParamTypeNames().equals(Arrays.asList("float", "boolean"))
+                            && s.invokes(m, View.class.getName(), "invalidate", "()void"))
+                        || (m.getParamTypeNames().equals(Arrays.asList("boolean", "float"))
+                            && s.invokesMethod(wrapper, m)))), "sbv.setProgress"));
             s.putMethod("sbvd.onSeekBarDrag", s.unique(s.methods(sbvd, m ->
                     m.getParamTypeNames().equals(Arrays.asList("float", "boolean"))
                     || m.getParamTypeNames().equals(Arrays.asList("boolean", "float"))), "sbvd.onSeekBarDrag"));
@@ -1655,7 +1718,7 @@ final class NagramDexResolver {
         }
     }
 
-    private static void resolveMessengerUtilMembers(ResolverState s) {
+    private static void resolveMessengerUtilMembers(ResolverState s, ClassLoader loader) {
         ClassData ca = s.getClass(NagramDexProfile.KEY_CA);
         ClassData fl = s.getClass(NagramDexProfile.KEY_FL);
         ClassData mdc = s.getClass(NagramDexProfile.KEY_MDC);
@@ -1683,6 +1746,12 @@ final class NagramDexResolver {
         MethodData mcSeek = s.getMethodByKey(mc, "mc.seekToProgress");
         MethodData mcSetSpd = s.getMethodByKey(mc, "mc.setPlaybackSpeed");
         MethodData mcClean4 = s.getMethodByKey(mc, "mc.cleanupPlayer4");
+
+        // Notification senders are Peer objects. The InputPeer overload has the same return type.
+        s.putMethod("dlgo.getPeerDialogId", s.unique(s.methods(dlgo, m -> s.isStatic(m)
+                && "long".equals(m.getReturnTypeName())
+                && m.getParamTypeNames().equals(Collections.singletonList("org.telegram.tgnet.TLRPC$Peer"))),
+                "dlgo.getPeerDialogId"));
 
         if (fl != null) {
             s.putMethod("fl.getInstance", s.unique(s.methods(fl, m -> s.isStatic(m)
@@ -1851,7 +1920,9 @@ final class NagramDexResolver {
             MethodData ncAdd = s.putMethod("nc.addObserver", s.unique(s.methods(nc, m -> !s.isStatic(m)
                     && m.getParamCount() == 2 && "int".equals(m.getParamTypeNames().get(1))
                     && !"int".equals(m.getParamTypeNames().get(0))
-                    && s.invokes(m, RuntimeException.class.getName(), "<init>", "(java.lang.String)void")
+                    && "void".equals(m.getReturnTypeName())
+                    && (s.invokes(m, SparseArray.class.getName(), "put", "(int,java.lang.Object)void")
+                            || s.invokes(m, RuntimeException.class.getName(), "<init>", "(java.lang.String)void"))
                     && s.invokes(m, ArrayList.class.getName(), "add", "(java.lang.Object)boolean")
                     && !s.invokes(m, ArrayList.class.getName(), "remove", "(java.lang.Object)boolean")), "nc.addObserver"));
             if (ncAdd != null) {
@@ -1875,8 +1946,13 @@ final class NagramDexResolver {
                                 && s.readsNamedField(m, pageResponse, "count")
                                 && s.invokes(m, nc.getName(), null, "(int,java.lang.Object[])void")) {
                             // Earlier media callbacks can read users and chats without posting a page.
-                            for (FieldData field : s.readFieldsOf(m, nc.getName(), "int")) {
+                            List<FieldData> events = s.readFieldsOf(m, nc.getName(), "int");
+                            for (FieldData field : events) {
                                 if (s.isStatic(field)) pageEvents.add(field);
+                            }
+                            if (events.isEmpty()) {
+                                FieldData inlined = inlinedPageEvent(s, nc, m, loader);
+                                if (inlined != null) pageEvents.add(inlined);
                             }
                         }
                     }
@@ -1911,8 +1987,36 @@ final class NagramDexResolver {
             s.putField("al.context", s.unique(s.fields(al, f -> s.isStatic(f) && Context.class.getName().equals(f.getTypeName())), "al.context"));
         }
         if (la != null) {
-            s.putField("la.instance", s.unique(s.fields(la, f -> s.isStatic(f) && la.getName().equals(f.getTypeName())), "la.instance"));
+            List<FieldData> activities = s.fields(la, f -> s.isStatic(f) && la.getName().equals(f.getTypeName()));
+            if (activities.size() > 1) {
+                activities.removeIf(f -> s.methods(la, m -> "onCreate".equals(m.getName()) && s.writesField(m, f)).isEmpty());
+            }
+            s.putField("la.instance", s.unique(activities, "la.instance"));
         }
+    }
+
+    // The media page notification carries eight arguments. Ignore array indexes and flags.
+    private static FieldData inlinedPageEvent(ResolverState s, ClassData nc, MethodData callback, ClassLoader loader) {
+        Set<Integer> ids = new HashSet<>();
+        for (UsingNumberData number : s.usingNumbers(callback)) {
+            if (number.getBitWidth() <= 32 && number.intValue() > 8) ids.add(number.intValue());
+        }
+        if (!s.hasInt(callback, 8) || ids.size() != 1) return null;
+        int id = ids.iterator().next();
+        List<FieldData> hits = new ArrayList<>();
+        try {
+            for (FieldData field : nc.getFields()) {
+                if (!s.isStatic(field) || !Modifier.isFinal(field.getModifiers())
+                        || !"int".equals(field.getTypeName())) continue;
+                java.lang.reflect.Field constant = field.getFieldInstance(loader);
+                constant.setAccessible(true);
+                if (constant.getInt(null) == id) hits.add(field);
+            }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            s.logger.log("读取分页事件常量失败", e);
+            return null;
+        }
+        return s.unique(hits, "nc.mediaDidLoad.inline");
     }
 
     // ---- DexKit 辅助查询器 ----
@@ -2028,7 +2132,7 @@ final class NagramDexResolver {
                 if (!classes.containsKey(key)) missing.add(key);
             }
             if (!missing.isEmpty()) {
-                logger.log("Nagram DexKit 缺少必需类：" + String.join(", ", missing), null);
+                logger.log("DexKit 缺少必需类：" + String.join(", ", missing), null);
             }
             return missing.isEmpty();
         }
@@ -2040,7 +2144,7 @@ final class NagramDexResolver {
         <T> T unique(List<T> items, String label) {
             if (items != null && items.size() == 1) return items.get(0);
             int size = items == null ? -1 : items.size();
-            logger.log("Nagram DexKit " + label + " 候选数=" + size, null);
+            logger.log("DexKit " + label + " 候选数=" + size, null);
             return null;
         }
 

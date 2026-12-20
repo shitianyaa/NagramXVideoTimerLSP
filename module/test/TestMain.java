@@ -25,9 +25,47 @@ public final class TestMain {
         }
     }
 
+    private static void testStartupNotice() {
+        check("音视频全部可用", NagramXHooks.InstallResult.of(true, true) == NagramXHooks.InstallResult.ENABLED);
+        check("仅音频成功时提示视频失败", NagramXHooks.InstallResult.of(true, false).message.contains("视频定时未启用"));
+        check("仅视频成功时提示音频失败", NagramXHooks.InstallResult.of(false, true).message.contains("音频定时未启用"));
+        check("全部失败提示日志入口", NagramXHooks.InstallResult.of(false, false).message.contains("LSPosed"));
+        StartupChecks mixed = new StartupChecks();
+        mixed.record("player", true);
+        mixed.record("menu", false);
+        mixed.record("timer", true);
+        check("接口统计与失败名称一致", mixed.summary().equals("共 3 项，成功 2 项，失败 1 项")
+                && mixed.failures.equals(Arrays.asList("menu")));
+        check("两项启用成功", StartupChecks.timers(NagramXHooks.InstallResult.ENABLED).summary()
+                .equals("共 2 项，成功 2 项，失败 0 项"));
+        check("部分失败列出视频定时", StartupChecks.timers(NagramXHooks.InstallResult.AUDIO_ONLY).failures
+                .equals(Arrays.asList("视频定时")));
+        check("部分失败列出音频定时", StartupChecks.timers(NagramXHooks.InstallResult.VIDEO_ONLY).failures
+                .equals(Arrays.asList("音频定时")));
+        check("两项启用失败", StartupChecks.timers(NagramXHooks.InstallResult.FAILED).summary()
+                .equals("共 2 项，成功 0 项，失败 2 项"));
+        String stamp = StartupNotice.stamp("host", "module", "1");
+        check("更换宿主包重新提示", !stamp.equals(StartupNotice.stamp("host2", "module", "1")));
+        check("更新模块重新提示", !stamp.equals(StartupNotice.stamp("host", "module2", "1")));
+        check("解析规则变化重新提示", !stamp.equals(StartupNotice.stamp("host", "module", "2")));
+        try {
+            java.nio.file.Path marker = java.nio.file.Files.createTempFile("startup", ".test");
+            try {
+                check("初始状态需要显示进度", !StartupNotice.matches(marker.toFile(), stamp));
+                java.nio.file.Files.write(marker, stamp.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                check("同一安装状态复用记录", StartupNotice.matches(marker.toFile(), stamp));
+            } finally {
+                java.nio.file.Files.deleteIfExists(marker);
+            }
+        } catch (java.io.IOException e) {
+            throw new AssertionError(e);
+        }
+    }
+
     public static void main(String[] args) {
         System.out.println("=== 运行 NagramTimer JVM 单元测试 ===");
 
+        testStartupNotice();
         testSessionDurationClamped();
         testSessionDisarmStopsTicking();
         testSessionDurationExpiry();

@@ -24,14 +24,14 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 /**
- * 官网 Nagram（xyz.nextalone.nagram）的 DexKit 结构解析模型与轻量 DEX CRC 缓存。
+ * Nagram 和 Telegram的 DexKit 结构解析模型与轻量 DEX CRC 缓存。
  *
  * <p>采用“最小核心 + 分能力域”机制：只要核心媒体类与播放器识别通过，
  * 即允许可用功能（音频定时、视频后台、听视频页、通知修饰）独立启用，
  * 不因单一辅助 UI/回调缺失而整体拒载。</p>
  */
 final class NagramDexProfile {
-    static final String RULE_VERSION = "11";
+    static final String RULE_VERSION = "16";
     private static final String CACHE_PATH = "cache/nagramx-video-timer/nagram-dex.properties";
     private static final String CLASS_PREFIX = "c.";
     private static final String METHOD_PREFIX = "m.";
@@ -306,9 +306,10 @@ final class NagramDexProfile {
         }
     }
 
-    static NagramDexProfile resolve(ApplicationInfo app, ClassLoader loader, HostBridge.Logger logger) {
+    static NagramDexProfile resolve(ApplicationInfo app, ClassLoader loader, HostBridge.Logger logger,
+                                    java.util.function.IntConsumer progress) {
         if (app == null || app.sourceDir == null || app.dataDir == null) {
-            logger.log("缺少宿主 APK 或数据目录，无法解析 Nagram 混淆符号", null);
+            logger.log("缺少宿主 APK 或数据目录，无法解析 宿主混淆符号", null);
             return null;
         }
         File cache = new File(app.dataDir, CACHE_PATH);
@@ -318,11 +319,12 @@ final class NagramDexProfile {
             HostBridge verifyBridge = new HostBridge(loader, logger);
             NagramDexProfile cached = loadableProfile(readCache(cache, apkFingerprint), verifyBridge, logger);
             if (cached != null) {
-                logger.log("命中 Nagram DexKit DEX CRC 缓存（类=" + cached.classes.size()
+                logger.log("命中 DexKit DEX CRC 缓存（类=" + cached.classes.size()
                         + ", 方法=" + cached.methods.size()
                         + ", 字段=" + cached.fields.size() + "）", null);
                 return cached;
             }
+            progress.accept(0);
             System.loadLibrary("dexkit");
             // 阿里规约 02-(三)：DexKit native bridge 在 try-with-resources 内释放。
             try (DexKitBridge dex = openDexKitBridge(app, loader, logger)) {
@@ -330,19 +332,19 @@ final class NagramDexProfile {
                     logger.log("DexKitBridge 初始化失败", null);
                     return null;
                 }
-                NagramDexProfile resolved = NagramDexResolver.resolve(dex, logger);
+                NagramDexProfile resolved = NagramDexResolver.resolve(dex, loader, logger, progress);
                 NagramDexProfile usable = loadableProfile(resolved, verifyBridge, logger);
                 if (usable == null) return null;
                 try {
                     // Cache discoveries, not loader-specific misses; verify them again next launch.
                     writeCache(cache, apkFingerprint, resolved);
                 } catch (IOException e) {
-                    logger.log("保存 Nagram DexKit 缓存失败，继续使用内存结果", e);
+                    logger.log("保存 DexKit 缓存失败，继续使用内存结果", e);
                 }
                 return usable;
             }
         } catch (RuntimeException | LinkageError e) {
-            logger.log("解析 Nagram DEX 失败", e);
+            logger.log("解析宿主 DEX 失败", e);
             return null;
         }
     }
@@ -439,10 +441,10 @@ final class NagramDexProfile {
         NagramDexProfile usable = new NagramDexProfile(classes, methods, fields);
         List<String> missingCore = usable.missingCoreKeys();
         if (!missingCore.isEmpty()) {
-            logger.log("Nagram DexKit 反射缺少必需绑定：" + missingCore, null);
+            logger.log("DexKit 反射缺少必需绑定：" + missingCore, null);
             return null;
         }
-        logger.log("Nagram DexKit 跳过不可用的可选绑定：类=" + (profile.classes.size() - classes.size())
+        logger.log("DexKit 跳过不可用的可选绑定：类=" + (profile.classes.size() - classes.size())
                 + ", 方法=" + (profile.methods.size() - methods.size())
                 + ", 字段=" + (profile.fields.size() - fields.size()), null);
         return usable;
@@ -467,7 +469,7 @@ final class NagramDexProfile {
     static void writeCache(File file, String apkFingerprint, NagramDexProfile profile) throws IOException {
         File parent = file.getParentFile();
         if (parent == null || (!parent.isDirectory() && !parent.mkdirs())) {
-            throw new IOException("无法创建 Nagram 缓存目录");
+            throw new IOException("无法创建宿主缓存目录");
         }
         Properties props = profile.toProperties();
         props.setProperty("rules", RULE_VERSION);
@@ -475,7 +477,7 @@ final class NagramDexProfile {
         File temporary = File.createTempFile("nagram-dex-", ".tmp", parent);
         try {
             try (FileOutputStream out = new FileOutputStream(temporary)) {
-                props.store(out, "Nagram DexKit resolution cache");
+                props.store(out, "DexKit resolution cache");
             }
             Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
         } finally {
