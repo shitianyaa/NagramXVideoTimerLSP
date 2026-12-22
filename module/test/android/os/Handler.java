@@ -4,7 +4,11 @@ package android.os;
 public class Handler {
     private static final java.util.List<Runnable> reopen = new java.util.ArrayList<>();
     public Handler(Looper looper) {}
-    public boolean post(Runnable task) { return true; }
+    public static java.util.function.Consumer<Runnable> onPost;
+    public boolean post(Runnable task) {
+        if (onPost != null) onPost.accept(task);
+        return true;
+    }
     public boolean postDelayed(Runnable task, long delay) {
         if (delay == 200L) reopen.add(task);
         return true;

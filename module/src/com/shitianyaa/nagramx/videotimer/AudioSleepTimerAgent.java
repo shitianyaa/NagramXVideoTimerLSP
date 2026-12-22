@@ -63,7 +63,7 @@ final class AudioSleepTimerAgent {
                         VideoBackgroundSession.DelayedTaskScheduler scheduler) {
         this.playback = Objects.requireNonNull(playback, "playback");
         clock = new PlayingClock(Objects.requireNonNull(time, "time"));
-        timer = new VideoBackgroundSession(logger, clock::elapsed, scheduler);
+        timer = new VideoBackgroundSession(logger, clock::elapsed, scheduler, "音频定时");
         timer.bind(this::probe, this::expire, playback::changed);
     }
 
@@ -82,15 +82,19 @@ final class AudioSleepTimerAgent {
     boolean isArmed() { return !disposed && timer.isArmed(); }
 
     void cancel() {
+        cancel("用户取消");
+    }
+
+    void cancel(String reason) {
         clock.setRunning(false);
         anchor = null;
-        timer.disarm();
+        timer.disarm(reason);
     }
 
     void dispose() {
         disposed = true;
         stopped = null;
-        cancel();
+        cancel("音频组件释放");
     }
 
     /** 成功的显式播放解除结束围栏；失败的换曲不改变原定时。 */
@@ -111,7 +115,7 @@ final class AudioSleepTimerAgent {
         }
         if (stopped != null && !same(stopped, state)) stopped = null;
         if (isArmed() && (state.track == null || anchor.account != state.track.account)) {
-            cancel();
+            cancel(state.track == null ? "切换至非音乐消息" : "切换账号");
         }
         clock.setRunning(isArmed() && state.track != null && state.playing);
     }
@@ -132,7 +136,7 @@ final class AudioSleepTimerAgent {
         if (disposed) return;
         State current = playback.read();
         if (current == null || (current.player == null && !current.downloading)) {
-            cancel();
+            cancel("音频播放器已释放");
             return;
         }
         reconcile(current);
@@ -153,13 +157,14 @@ final class AudioSleepTimerAgent {
     private void expire() {
         State current = playback.read();
         Track expected = anchor;
+        // The timer is already disarmed when the expiry callback runs.
+        clock.setRunning(false);
+        anchor = null;
         if (disposed || current == null || current.track == null || expected == null
                 || expected.account != current.track.account) {
-            cancel();
             return;
         }
         stopped = current; // 先建立围栏，pause 内同步重入的结束回调也必须被消费。
-        cancel();
         playback.pause(current);
     }
 

@@ -30,6 +30,12 @@ final class AudioSleepTimerTest {
         TestMain.check("音频恢复后继续计时", fixture.agent.isArmed() && fixture.playback.paused == 0);
         fixture.advance(1_000);
         TestMain.check("音频到期只暂停一次并清除定时", fixture.playback.paused == 1 && !fixture.agent.isArmed());
+        TestMain.check("音频定时日志区分暂停恢复和到期，不重复记录缓冲心跳",
+                fixture.logs.stream().anyMatch(m -> m.contains("音频定时已设置"))
+                && fixture.logs.stream().filter(m -> m.contains("计时暂停")).count() == 1
+                && fixture.logs.stream().filter(m -> m.contains("计时中")).count() == 2
+                && fixture.logs.stream().filter(m -> m.contains("结束：到期")).count() == 1
+                && fixture.logs.stream().noneMatch(m -> m.contains("用户取消")));
         fixture.agent.beforeState(fixture.player, false, 4);
         TestMain.check("按时长到期后重复结束也被消费", fixture.agent.beforeState(fixture.player, false, 4));
 
@@ -57,6 +63,14 @@ final class AudioSleepTimerTest {
         fixture.playback.current = state(1, 20, 42, new Object(), true);
         fixture.agent.played(true);
         TestMain.check("播放账号改变取消音频定时", !fixture.agent.isArmed());
+        TestMain.check("取消定时区分账号切换", fixture.logs.stream().anyMatch(m -> m.contains("切换账号")));
+
+        Fixture switchOnTick = new Fixture();
+        switchOnTick.agent.arm(1);
+        switchOnTick.playback.current = state(1, 10, 42, switchOnTick.player, true);
+        switchOnTick.advance(1000);
+        TestMain.check("探测期间取消音频定时不遗留心跳", switchOnTick.scheduler.tasks.isEmpty()
+                && !switchOnTick.agent.isArmed());
 
         Fixture voice = new Fixture();
         voice.agent.arm(10);
@@ -129,7 +143,8 @@ final class AudioSleepTimerTest {
         final Time time = new Time();
         final Scheduler scheduler = new Scheduler();
         final Playback playback = new Playback();
-        final AudioSleepTimerAgent agent = new AudioSleepTimerAgent(playback, (message, failure) -> {}, time, scheduler);
+        final List<String> logs = new ArrayList<>();
+        final AudioSleepTimerAgent agent = new AudioSleepTimerAgent(playback, (message, failure) -> logs.add(message), time, scheduler);
         Fixture() {
             playback.agent = agent;
             playback.current = state(0, 10, 42, player, true);

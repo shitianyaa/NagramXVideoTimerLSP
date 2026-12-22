@@ -51,6 +51,7 @@ final class NagramXHooks {
     private final NotificationDresser notification;
     private final PlayerUiAgent playerUi;
     private final AudioSleepTimerHooks audioTimer;
+    final StartupChecks checks;
 
     private final ThreadLocal<Integer> suppressCleanup = new ThreadLocal<>();
     private final ThreadLocal<Integer> changingTrack = new ThreadLocal<>();
@@ -87,11 +88,15 @@ final class NagramXHooks {
         this.listen = new ListenVideoAgent(host, media, session, theme, strings, photo, playerUi, logger);
         this.photo.setListenVideo(listen);
         this.audioTimer = new AudioSleepTimerHooks(host, media, theme, strings, logger);
+        checks = host.bindingChecks();
+        listen.checkBindings(checks);
+        audioTimer.checkBindings(checks);
     }
 
     InstallResult install() {
         boolean audioInstalled = audioTimer.install();
         boolean videoInstalled = installVideoHooks();
+        if (videoInstalled) photo.scheduleExistingMenus();
         InstallResult result = InstallResult.of(audioInstalled, videoInstalled);
         if (result != InstallResult.ENABLED) Xp.log(result.message);
         return result;
@@ -99,12 +104,12 @@ final class NagramXHooks {
 
     private boolean installVideoHooks() {
         if (!host.canInjectTimerMenu()) {
-            Xp.log("视频功能不可用：宿主缺少可注入的 PhotoViewer 视频菜单，缺失=" + host.describeGaps());
+            Xp.log("视频功能不可用：宿主缺少可注入的 PhotoViewer 视频菜单，缺失=" + checks.describeGaps());
             return false;
         }
         boolean nativeTimer = host.hasCompleteNativeTimerUi();
         if (!nativeTimer && !host.canStartBackgroundPlayback()) {
-            Xp.log("视频功能不可用：宿主缺少后台播放入口，缺失=" + host.describeGaps());
+            Xp.log("视频功能不可用：宿主缺少后台播放入口，缺失=" + checks.describeGaps());
             return false;
         }
 
@@ -168,7 +173,8 @@ final class NagramXHooks {
                 ", roundPip=" + (host.media.showRoundPip != null) +
                 ", playlist=" + host.canManagePlaylist() +
                 ", 通知=" + host.canDressNotification() +
-                ", 缺失=" + host.describeGaps());
+                ", 应用上下文=" + (host.getAppContext() != null) +
+                ", 缺失=" + checks.describeGaps());
         if (host.canDressNotification()) {
             String gaps = notification.getDressedNotificationGaps();
             if (!gaps.isEmpty()) {
@@ -225,10 +231,9 @@ final class NagramXHooks {
     }
 
     private void onTimerExpired() {
-        Xp.log("定时到期，暂停视频");
         if (session.isBackgroundActive()) {
             Object message = media.playingMessage();
-            media.pausePlayback();
+            media.pauseForTimer("后台视频", media.activePlayer());
             if (message != null && media.playingMessage() == message && host.isVideoMessage(message)) {
                 media.closeRoundVideoOverlay(media.controller());
             }
@@ -237,14 +242,11 @@ final class NagramXHooks {
         if (photoViewer != null) {
             if (host.isPhotoVisible(photoViewer)) {
                 Method pauseMethod = host.photo.pauseVideoOrWeb;
-                if (pauseMethod != null) {
-                    host.bridge.invoke(photoViewer, pauseMethod);
-                } else {
-                    Object player = host.playerOf(photoViewer);
-                    if (player != null) {
-                        host.bridge.invoke(player, host.player.pause);
-                    }
-                }
+                Object player = host.playerOf(photoViewer);
+                boolean called = pauseMethod != null ? host.bridge.invokeVoid(photoViewer, pauseMethod)
+                        : player != null && host.bridge.invokeVoid(player, host.player.pause);
+                Object playing = player == null ? null : host.bridge.invoke(player, host.player.isPlaying);
+                Xp.log("前台视频定时到期：暂停调用完成=" + called + "，播放器播放中=" + playing);
             }
         }
         photo.refreshAllMenus();
@@ -349,12 +351,18 @@ final class NagramXHooks {
 
     private void hookRoundVideoOverlay() {
         if (host.media.showRoundPip != null) {
+            // A partial modern binding must leave the entire window lifecycle to the host.
+            if (host.media.closeOverlay == null) {
+                Xp.log("缺少新版圆窗关闭接口，保留宿主圆窗处理");
+                return;
+            }
             intercept(host.media.showRoundPip, chain -> {
                 // playMessage can request PiP before it publishes the new playing message.
                 if (!session.isBackgroundActive()
                         || (guardDepth(changingTrack) == 0 && !host.isVideoMessage(media.playingMessage()))) {
                     return chain.proceed();
                 }
+                Xp.log("拦截后台视频圆窗，切换中=" + (guardDepth(changingTrack) > 0));
                 media.closeRoundVideoOverlay(chain.getThisObject());
                 return null;
             });
@@ -469,7 +477,7 @@ final class NagramXHooks {
             }
 
             if (session.getMode() == VideoBackgroundSession.MODE_AFTER_CURRENT) {
-                session.disarm();
+                session.disarm("当前视频播放结束");
                 onTimerExpired();
                 return null;
             }

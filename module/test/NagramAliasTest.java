@@ -573,6 +573,19 @@ final class NagramAliasTest {
 
     private static void testPlaybackControls() {
         HostBridge bridge = new HostBridge(NagramAliasTest.class.getClassLoader(), (m, t) -> {});
+        class ModernSheet {
+            int color;
+            void fixNavigationBar(int value) { color = value; }
+        }
+        class LegacySheet {
+            boolean fixed;
+            void fixNavigationBar() { fixed = true; }
+        }
+        ModernSheet modern = new ModernSheet();
+        LegacySheet legacy = new LegacySheet();
+        VideoSleepTimerSheet.fixNavigationBar(bridge, modern, 0xff223344);
+        VideoSleepTimerSheet.fixNavigationBar(bridge, legacy, 0xff223344);
+        TestMain.check("新版底栏应用背景色，旧版兼容无参入口", modern.color == 0xff223344 && legacy.fixed);
         PlaybackControls controls = new PlaybackControls();
         HostListenControls.applyAnimatedValue(bridge, controls,
                 HostListenControls.animatedSetter(bridge, PlaybackControls.class, "setValue"), 1.5f, true);

@@ -31,7 +31,7 @@ import java.util.zip.ZipFile;
  * 不因单一辅助 UI/回调缺失而整体拒载。</p>
  */
 final class NagramDexProfile {
-    static final String RULE_VERSION = "16";
+    static final String RULE_VERSION = "18";
     private static final String CACHE_PATH = "cache/nagramx-video-timer/nagram-dex.properties";
     private static final String CLASS_PREFIX = "c.";
     private static final String METHOD_PREFIX = "m.";
@@ -332,7 +332,7 @@ final class NagramDexProfile {
                     logger.log("DexKitBridge 初始化失败", null);
                     return null;
                 }
-                NagramDexProfile resolved = NagramDexResolver.resolve(dex, loader, logger, progress);
+                NagramDexProfile resolved = NagramDexResolver.resolve(dex, loader, app.className, logger, progress);
                 NagramDexProfile usable = loadableProfile(resolved, verifyBridge, logger);
                 if (usable == null) return null;
                 try {

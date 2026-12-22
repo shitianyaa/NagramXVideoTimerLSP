@@ -81,8 +81,20 @@ final class VideoSleepTimerSheet {
         currentSheet.clear();
     }
 
-    boolean isAvailable() {
-        return bottomSheetClass != null;
+    void checkBindings(StartupChecks checks) {
+        checks.record("BottomSheet.customView", bridge.findMethod(bottomSheetClass, "setCustomView", 1) != null
+                || bridge.findField(bottomSheetClass, "customView") != null);
+        checks.record("BottomSheet.setBackgroundColor", bridge.findMethod(bottomSheetClass, "setBackgroundColor", int.class) != null);
+        checks.record("BottomSheet.fixNavigationBar", bridge.findMethod(bottomSheetClass, "fixNavigationBar", int.class) != null
+                || bridge.findMethod(bottomSheetClass, "fixNavigationBar", 0) != null);
+        checks.record("NumberPicker 读写分钟", bridge.findMethod(numberPickerClass, "getValue", 0) != null
+                && bridge.findMethod(numberPickerClass, "setValue", int.class) != null);
+        checks.record("NumberPicker 小时联动", valueChangeSetter() != null);
+    }
+
+    private Method valueChangeSetter() {
+        return bridge.findMethod(numberPickerClass, "setOnValueChangedListener", 1,
+                method -> method.getParameterTypes()[0].isInterface());
     }
 
     boolean show(Activity activity, TimerState state, OnPickListener onPick, OnCancelListener onCancel) {
@@ -97,7 +109,7 @@ final class VideoSleepTimerSheet {
                 logger.log("BottomSheet.setCustomView / customView 不可用，放弃自定义面板", null);
                 return false;
             }
-            bridge.invokeNamed(sheet, "fixNavigationBar");
+            fixNavigationBar(bridge, sheet, theme.activeColor("dialogBackground"));
             sheet.show();
             currentSheet = new WeakReference<>(sheet);
             return true;
@@ -120,13 +132,17 @@ final class VideoSleepTimerSheet {
         return sheetObj;
     }
 
+    static void fixNavigationBar(HostBridge bridge, Object sheet, int background) {
+        Method tint = bridge.findMethod(sheet.getClass(), "fixNavigationBar", int.class);
+        if (tint == null || !bridge.invokeVoid(sheet, tint, background)) {
+            bridge.invokeNamed(sheet, "fixNavigationBar");
+        }
+    }
+
     static boolean attachBottomSheetContent(HostBridge bridge, Object sheet, View content) {
         if (bridge == null || sheet == null || content == null) return false;
         Method setCustomView = bridge.findMethod(sheet.getClass(), "setCustomView", 1);
-        if (setCustomView != null) {
-            bridge.invoke(sheet, setCustomView, content);
-            return true;
-        }
+        if (setCustomView != null && bridge.invokeVoid(sheet, setCustomView, content)) return true;
         ViewGroup group;
         if (content instanceof ViewGroup) {
             group = (ViewGroup) content;
@@ -420,8 +436,7 @@ final class VideoSleepTimerSheet {
         }
 
         private void installChangeListeners() {
-            Method setter = bridge.findMethod(numberPickerClass, "setOnValueChangedListener", 1,
-                    method -> method.getParameterTypes()[0].isInterface());
+            Method setter = valueChangeSetter();
             if (setter == null) {
                 logger.log("定时面板小时联动不可用：缺少 NumberPicker 值变更监听接口", null);
                 return;

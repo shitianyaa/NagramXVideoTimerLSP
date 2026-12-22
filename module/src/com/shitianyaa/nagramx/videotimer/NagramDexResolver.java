@@ -51,7 +51,8 @@ final class NagramDexResolver {
     private NagramDexResolver() {
     }
 
-    static NagramDexProfile resolve(DexKitBridge dex, ClassLoader loader, HostBridge.Logger logger, java.util.function.IntConsumer progress) {
+    static NagramDexProfile resolve(DexKitBridge dex, ClassLoader loader, String applicationClass,
+                                    HostBridge.Logger logger, java.util.function.IntConsumer progress) {
         ResolverState s = new ResolverState(dex, logger);
         progress.accept(1);
         if (!resolveCoreAndControllerClasses(s)) return null;
@@ -66,6 +67,7 @@ final class NagramDexResolver {
         progress.accept(6);
         resolveUiWidgetMembers(s);
         progress.accept(7);
+        resolveApplicationContext(s, applicationClass);
         resolveMessengerUtilMembers(s, loader);
         NagramDexProfile profile = new NagramDexProfile(s.classes, s.methods, s.fields);
         List<String> missing = profile.missingCoreKeys();
@@ -753,7 +755,7 @@ final class NagramDexResolver {
         resolvePlaybackSpeedMembers(s, pv, vp, exo, firstFrame);
 
         // MessageObject
-        MethodData reqFocus = s.putMethod("mc.requestAudioFocus", s.unique(s.methods(mc, m -> !s.isStatic(m)
+        s.putMethod("mc.requestAudioFocus", s.unique(s.methods(mc, m -> !s.isStatic(m)
                 && m.getParamTypeNames().equals(Collections.singletonList(mo.getName()))
                 && "void".equals(m.getReturnTypeName())
                 && s.invokesNameContains(m, "requestAudioFocus")), "mc.requestAudioFocus"));
@@ -778,11 +780,6 @@ final class NagramDexResolver {
         s.putMethod("mo.isVideo", s.unique(s.methods(mo, m -> !s.isStatic(m)
                 && m.getParamCount() == 0 && "boolean".equals(m.getReturnTypeName())
                 && s.invokedMethods(m).size() == 1 && s.invokesMethod(m, moVidSt)), "mo.isVideo"));
-        if (reqFocus != null) {
-            s.putMethod("mo.isVoice", s.unique(s.methods(mo, m -> !s.isStatic(m)
-                    && m.getParamCount() == 0 && "boolean".equals(m.getReturnTypeName())
-                    && s.invokesMethod(reqFocus, m)), "mo.isVoice"));
-        }
         MethodData moMusicDoc = s.unique(s.methods(mo, m -> s.isStatic(m)
                 && m.getParamTypeNames().equals(Collections.singletonList("org.telegram.tgnet.TLRPC$Document"))
                 && "boolean".equals(m.getReturnTypeName()) && s.usingStrings(m).contains("audio/flac")), "mo.isMusicDoc");
@@ -947,9 +944,9 @@ final class NagramDexResolver {
                 }
             }
         }
-        s.putMethod("mc.getDuration", s.unique(s.methods(mc, m -> !s.isStatic(m)
+        s.putMethod("mc.getProgressMs", s.unique(s.methods(mc, m -> !s.isStatic(m)
                 && m.getParamTypeNames().equals(Collections.singletonList(mo.getName()))
-                && "long".equals(m.getReturnTypeName())), "mc.getDuration"));
+                && "long".equals(m.getReturnTypeName()) && s.invokesMethod(m, vpPos)), "mc.getProgressMs"));
         s.putMethod("mc.isSamePlayingMessage", s.unique(s.methods(mc, m -> !s.isStatic(m)
                 && m.getParamTypeNames().equals(Collections.singletonList(mo.getName()))
                 && "boolean".equals(m.getReturnTypeName())
@@ -1554,9 +1551,16 @@ final class NagramDexResolver {
                     && m.getParamCount() == 0 && "void".equals(m.getReturnTypeName())
                     && s.invokesDescriptorOnClass(m, bs.getName(), "(int)void")
                     && s.hasInt(m, 0)), "bs.fixNavigationBar0"));
-            s.putMethod("bs.setBackgroundColor", s.unique(s.methods(bs, m -> !s.isStatic(m)
+            List<MethodData> backgrounds = s.methods(bs, m -> !s.isStatic(m)
                     && m.getParamTypeNames().equals(Collections.singletonList("int"))
-                    && s.invokes(m, Drawable.class.getName(), "setColorFilter", null)), "bs.setBackgroundColor"));
+                    && "void".equals(m.getReturnTypeName())
+                    && s.invokes(m, Drawable.class.getName(), "setColorFilter", null));
+            // The theme-key wrapper uses ColorFilter; only the raw-color setter takes a tint and mode.
+            if (backgrounds.size() > 1) {
+                backgrounds.removeIf(m -> !s.invokes(m, Drawable.class.getName(), "setColorFilter",
+                        "(int,android.graphics.PorterDuff$Mode)void"));
+            }
+            s.putMethod("bs.setBackgroundColor", s.unique(backgrounds, "bs.setBackgroundColor"));
             s.putMethod("bs.setCanDismissWithSwipe", s.unique(s.methods(bs, m -> !s.isStatic(m)
                     && m.getParamTypeNames().equals(Collections.singletonList("boolean"))
                     && s.invokes(m, View.class.getName(), "setTranslationY", "(float)void")), "bs.setCanDismissWithSwipe"));
@@ -1718,6 +1722,27 @@ final class NagramDexResolver {
         }
     }
 
+    // R8 may rename ApplicationLoader while keeping its manifest subclass.
+    private static void resolveApplicationContext(ResolverState s, String applicationClass) {
+        ClassData owner = s.getClass(NagramDexProfile.KEY_AL);
+        if (owner == null && applicationClass != null) {
+            owner = s.dex.getClassData(applicationClass);
+        }
+        while (owner != null && !owner.getName().startsWith("android.")) {
+            List<FieldData> fields = s.fields(owner, f -> s.isStatic(f)
+                    && Context.class.getName().equals(f.getTypeName()));
+            if (!fields.isEmpty()) {
+                FieldData context = s.unique(fields, "al.context");
+                if (context != null) {
+                    s.putClass(NagramDexProfile.KEY_AL, owner);
+                    s.putField("al.context", context);
+                }
+                return;
+            }
+            owner = owner.getSuperClass();
+        }
+    }
+
     private static void resolveMessengerUtilMembers(ResolverState s, ClassLoader loader) {
         ClassData ca = s.getClass(NagramDexProfile.KEY_CA);
         ClassData fl = s.getClass(NagramDexProfile.KEY_FL);
@@ -1735,7 +1760,6 @@ final class NagramDexResolver {
         ClassData dtp = s.getClass(NagramDexProfile.KEY_DTP);
         ClassData rp = s.getClass(NagramDexProfile.KEY_RP);
         ClassData nc = s.getClass(NagramDexProfile.KEY_NC);
-        ClassData al = s.getClass(NagramDexProfile.KEY_AL);
         ClassData la = s.getClass(NagramDexProfile.KEY_LA);
         ClassData mc = s.getClass(NagramDexProfile.KEY_MC);
         ClassData mo = s.getClass(NagramDexProfile.KEY_MO);
@@ -1798,10 +1822,6 @@ final class NagramDexResolver {
                         && s.invokesNameContains(m, "getChildCount") && s.invokesMethod(m, mcClean4)),
                         "ca.updateTextureViewPosition"));
             }
-            s.putMethod("ca.checkPlayingMessageOrScroll", s.unique(s.methods(ca, m -> !s.isStatic(m)
-                    && m.getParamTypeNames().equals(Arrays.asList("boolean", "boolean"))
-                    && s.invokesClass(m, mc.getName()) && s.invokesClass(m, mo.getName())
-                    && s.invokesNameContains(m, "getPhotoImage")), "ca.checkPlayingMessageOrScroll"));
             s.putMethod("ca.updateVisibleRowsSelection", s.unique(s.methods(ca, m -> !s.isStatic(m)
                     && m.getParamTypeNames().equals(Collections.singletonList("boolean"))
                     && s.invokesNameContains(m, "setDrawSelectionBackground")), "ca.updateVisibleRowsSelection"));
@@ -1983,9 +2003,6 @@ final class NagramDexResolver {
             }
         }
 
-        if (al != null) {
-            s.putField("al.context", s.unique(s.fields(al, f -> s.isStatic(f) && Context.class.getName().equals(f.getTypeName())), "al.context"));
-        }
         if (la != null) {
             List<FieldData> activities = s.fields(la, f -> s.isStatic(f) && la.getName().equals(f.getTypeName()));
             if (activities.size() > 1) {

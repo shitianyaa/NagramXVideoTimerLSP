@@ -214,7 +214,6 @@ final class MediaControllerMembers {
     final Method showRoundPip;
     final Method closeOverlay;
     final List<Method> setTextureView;
-    final Method getDuration;
     final Method getProgressMs;
     final Method seekToProgress;
     final Method seekToProgressMs;
@@ -321,11 +320,8 @@ final class MediaControllerMembers {
         if (tv5 != null) tvList.add(tv5);
         setTextureView = Collections.unmodifiableList(tvList);
 
-        Method dur0 = bridge.findMethod(type, "getDuration", 0);
-        getDuration = dur0 != null ? dur0 : bridge.findMethod(type, "getDuration", 1, m ->
-                HostProfile.isMessageObjectType(bridge, m.getParameterTypes()[0]));
         getProgressMs = bridge.findMethod(type, "getProgressMs", 1, m ->
-                HostProfile.isMessageObjectType(bridge, m.getParameterTypes()[0]));
+                m.getReturnType() == long.class && HostProfile.isMessageObjectType(bridge, m.getParameterTypes()[0]));
         seekToProgress = bridge.findMethod(type, "seekToProgress", 2, m ->
                 m.getParameterTypes()[1] == float.class);
         seekToProgressMs = bridge.findMethod(type, "seekToProgressMs", 2, m ->
@@ -465,7 +461,6 @@ final class MessageObjectMembers {
     final Method isVideo;
     final Method isVideoMessageStatic;
     final Method isMusic;
-    final Method isVoice;
     final Method isRoundVideo;
     final Method isLivePhoto;
     final Method getId;
@@ -497,7 +492,6 @@ final class MessageObjectMembers {
         isVideoMessageStatic = bridge.findMethod(type, "isVideoMessage", 1, m ->
                 Modifier.isStatic(m.getModifiers()) && m.getParameterTypes()[0].getName().endsWith("$Message"));
         isMusic = bridge.findMethod(type, "isMusic", 0);
-        isVoice = bridge.findMethod(type, "isVoice", 0);
         isRoundVideo = bridge.findMethod(type, "isRoundVideo", 0);
         isLivePhoto = bridge.findMethod(type, "isLivePhoto", 0);
         getId = bridge.findMethod(type, "getId", 0);
@@ -829,7 +823,8 @@ final class HostProfile {
     private final Method userConfigGetInstance;
     private final Method getClientUserId;
 
-    private final Class<?> applicationLoaderClass;
+    private final Field applicationContextField;
+    private final Context processApplication;
     final Method fileLoaderGetInstance;
     final Method cancelLoadFileByDocument;
     final Method setLoadingVideoForPlayer;
@@ -889,7 +884,8 @@ final class HostProfile {
                 Modifier.isStatic(m.getModifiers()) && m.getParameterTypes()[0] == int.class);
         this.getClientUserId = bridge.findMethod(userConfigClass, "getClientUserId", 0);
 
-        this.applicationLoaderClass = bridge.loadClass("org.telegram.messenger.ApplicationLoader");
+        this.applicationContextField = bridge.findField(bridge.loadClass(NagramDexProfile.KEY_AL), "applicationContext");
+        this.processApplication = currentApplication();
         this.fileLoaderGetInstance = bridge.findMethod(fileLoaderClass, "getInstance", 1, m ->
                 Modifier.isStatic(m.getModifiers()) && m.getParameterTypes()[0] == int.class);
         this.cancelLoadFileByDocument = bridge.findMethod(fileLoaderClass, "cancelLoadFile", 1, m ->
@@ -988,18 +984,24 @@ final class HostProfile {
         );
     }
 
-    private static PackageInfo readPackageInfoQuietly(String packageName) {
-        if (packageName == null) return null;
+    private static Context currentApplication() {
         try {
             Class<?> at = Class.forName("android.app.ActivityThread");
             Object app = at.getMethod("currentApplication").invoke(null);
-            if (app instanceof Context) {
-                return ((Context) app).getPackageManager().getPackageInfo(packageName, 0);
-            }
-        } catch (Throwable ignored) {
-            // 桌面单测无 ActivityThread，交由调用方回退默认值
+            return app instanceof Context ? (Context) app : null;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+            return null;
         }
-        return null;
+    }
+
+    private static PackageInfo readPackageInfoQuietly(String packageName) {
+        Context app = currentApplication();
+        if (app == null || packageName == null) return null;
+        try {
+            return app.getPackageManager().getPackageInfo(packageName, 0);
+        } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException ignored) {
+            return null;
+        }
     }
 
     @SuppressWarnings("deprecation")
@@ -1020,8 +1022,8 @@ final class HostProfile {
     }
 
     Context getAppContext() {
-        Object val = bridge.getStaticField(applicationLoaderClass, "applicationContext");
-        return (val instanceof Context) ? (Context) val : null;
+        Object val = bridge.getStaticField(applicationContextField);
+        return val instanceof Context ? (Context) val : processApplication;
     }
 
     boolean hasCompleteNativeTimerUi() {
@@ -1199,6 +1201,14 @@ final class HostProfile {
 
     StartupChecks bindingChecks() {
         StartupChecks checks = new StartupChecks();
+        checks.record("ApplicationLoader.applicationContext", applicationContextField != null
+                && Modifier.isStatic(applicationContextField.getModifiers())
+                && Context.class.isAssignableFrom(applicationContextField.getType()));
+        checks.record("PhotoViewer.getInstance", photo.getInstance != null);
+        checks.record("PhotoViewer.setParentActivity", photo.setParentActivity != null);
+        checks.record("PhotoViewer.parentActivity", photo.getParentActivity != null || photo.parentActivityField != null);
+        checks.record("PhotoViewer.isVisible", photo.isVisible != null || photo.isVisibleField != null);
+        checks.record("PhotoViewer.currentMessage", photo.getCurrentMessageObject != null || photo.currentMessageField != null);
         checks.record("PhotoViewer.videoItem", photo.videoItemField != null);
         checks.record("ActionBarMenuItem.addSubItem", photo.addVideoMenuItem != null);
         checks.record("PhotoViewer.videoPlayer", photo.videoPlayerField != null);
@@ -1207,6 +1217,15 @@ final class HostProfile {
         checks.record("MediaController.injectVideoPlayer", media.injectVideoPlayer != null || canManualInjectVideoPlayer());
         checks.record("MediaController.cleanupPlayer/4", media.cleanupPlayer4 != null);
         checks.record("MediaController.playMessage", media.playMessage != null);
+        checks.record("MediaController.playNextMessage", media.playNextMessage != null);
+        checks.record("MediaController.playPreviousMessage", media.playPreviousMessage != null);
+        checks.record("MediaController.pauseMessage", media.pauseMessage != null);
+        checks.record("MediaController.playingMessage", media.getPlayingMessageObject != null || media.playingMessageField != null);
+        checks.record("MediaController.videoPlayer", media.videoPlayerField != null);
+        checks.record("MediaController.audioPlayer", media.audioPlayerField != null);
+        checks.record("MediaController.isPaused", media.isPausedField != null);
+        checks.record("MediaController.getProgressMs", media.getProgressMs != null);
+        checks.record("MediaController.seekToProgress", media.seekToProgress != null);
         checks.record("MediaController.updateVideoState", media.updateVideoState != null);
         checks.record("MediaController.canStartMusicPlayerService", media.canStartMusicPlayerService != null);
         checks.record("MediaController.playlist", media.playlistField != null);
@@ -1215,10 +1234,26 @@ final class HostProfile {
         checks.record("MediaController.pipRoundVideoView", media.pipRoundVideoViewField != null);
         checks.record("roundPip.close", media.closeOverlay != null);
         checks.record("VideoPlayer.setStreamType", player.setStreamType != null);
+        checks.record("VideoPlayer.isPlaying", player.isPlaying != null);
+        checks.record("VideoPlayer.pause", player.pause != null);
+        checks.record("VideoPlayer.getPlaybackState", player.getPlaybackState != null || player.playbackStateField != null
+                || (player.exoPlayerField != null && player.exoGetPlaybackState != null));
+        checks.record("VideoPlayer.getDuration", player.getDuration != null);
+        checks.record("VideoPlayer.getCurrentPosition", player.getCurrentPosition != null);
+        checks.record("VideoPlayer.seekTo", player.seekTo != null);
+        checks.record("FragmentContextView.subtitle.setText", playerUi.miniPlayerSetText != null);
+        checks.record("LaunchActivity.instance", playerUi.launchActivityInstanceField != null);
         checks.record("VideoPlayer.setDelegate", player.setDelegate != null || player.delegateField != null);
         checks.record("PipRoundVideoView", pipRoundVideoViewClass != null);
         checks.record("MusicPlayerService", musicPlayerServiceClass != null);
         checks.record("MessageObject.isMusic", message.isMusic != null);
+        checks.record("MessageObject.isVideo", message.isVideo != null);
+        checks.record("MessageObject.isRoundVideo", message.isRoundVideo != null);
+        checks.record("MessageObject.getDocument", message.getDocument != null);
+        checks.record("MessageObject.currentAccount", message.currentAccountField != null);
+        checks.record("MessageObject.getId", message.getId != null);
+        checks.record("MessageObject.getDialogId", message.getDialogId != null
+                || (message.messageOwnerField != null && message.getDialogIdFromOwner != null));
         checks.record("MusicPlayerService.createNotification", musicService.createNotification != null);
         checks.record("MusicPlayerService.updatePlaybackState", musicService.updatePlaybackState != null);
         checks.record("MessagesController.getPeerName", getPeerName != null);
@@ -1229,8 +1264,4 @@ final class HostProfile {
         return checks;
     }
 
-    String describeGaps() {
-        List<String> gaps = bindingChecks().failures;
-        return gaps.isEmpty() ? "无" : String.join(", ", gaps);
-    }
 }

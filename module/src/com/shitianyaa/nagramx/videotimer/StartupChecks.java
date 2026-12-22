@@ -13,6 +13,10 @@ final class StartupChecks {
         if (!available) failures.add(name);
     }
 
+    String describeGaps() {
+        return failures.isEmpty() ? "无" : String.join(", ", failures);
+    }
+
     String summary() {
         return "共 " + total + " 项，成功 " + (total - failures.size()) + " 项，失败 " + failures.size() + " 项";
     }

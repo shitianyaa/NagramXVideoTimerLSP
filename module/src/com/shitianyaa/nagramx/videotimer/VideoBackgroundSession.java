@@ -81,6 +81,8 @@ final class VideoBackgroundSession {
     }
 
     private final HostBridge.Logger logger;
+    private final String timerName;
+    private Boolean counting;
     private final TimeProvider timeProvider;
     private final DelayedTaskScheduler scheduler;
 
@@ -111,15 +113,21 @@ final class VideoBackgroundSession {
                 result = ProbeResult.UNKNOWN;
             }
 
+            // An audio probe can cancel the timer when the media type changes.
+            if (!isArmed()) return;
             long now = timeProvider.elapsedRealtime();
             long elapsed = hasLastTickRealtime ? (now - lastTickRealtime) : 0L;
             lastTickRealtime = now;
             hasLastTickRealtime = true;
 
             // 只有当实际在播放时，才扣除倒计时时间；暂停时倒计时冻结
-            if (mode == MODE_DURATION && elapsed > 0L && result.sessionAlive && result.isPlaying) {
-                remainingMs -= elapsed;
-                if (remainingMs < 0L) remainingMs = 0L;
+            if (mode == MODE_DURATION) {
+                boolean advancing = elapsed > 0L && result.sessionAlive && result.isPlaying;
+                if (advancing) remainingMs = Math.max(0L, remainingMs - elapsed);
+                if (counting == null || counting != advancing) {
+                    counting = advancing;
+                    logger.log(timerName + (advancing ? "计时中" : "计时暂停") + "，剩余秒数=" + getRemainingSeconds(), null);
+                }
             }
 
             if (!result.sessionAlive) {
@@ -138,7 +146,7 @@ final class VideoBackgroundSession {
             }
 
             if (expired) {
-                disarm();
+                disarm("到期");
                 if (onExpire != null) {
                     try {
                         onExpire.onExpire();
@@ -159,6 +167,12 @@ final class VideoBackgroundSession {
     }
 
     VideoBackgroundSession(HostBridge.Logger logger, TimeProvider timeProvider, DelayedTaskScheduler scheduler) {
+        this(logger, timeProvider, scheduler, "视频定时");
+    }
+
+    VideoBackgroundSession(HostBridge.Logger logger, TimeProvider timeProvider, DelayedTaskScheduler scheduler,
+                           String timerName) {
+        this.timerName = timerName;
         this.logger = logger != null ? logger : (msg, t) -> {};
         this.timeProvider = timeProvider != null ? timeProvider : SystemClock::elapsedRealtime;
         this.scheduler = scheduler != null ? scheduler : new MainThreadDelayedTaskScheduler();
@@ -204,7 +218,7 @@ final class VideoBackgroundSession {
         try {
             if (stopPendingPlayer != null) stopPendingPlayer.run();
         } finally {
-            disarm();
+            disarm("播放会话结束");
         }
     }
 
@@ -279,16 +293,22 @@ final class VideoBackgroundSession {
             this.hasLastTickRealtime = false;
             this.anchorMessageId = currentMessageId;
         } else {
-            disarm();
+            disarm("关闭定时模式");
             return;
         }
         active = true;
-        logger.log("设置定时：mode=" + mode + ", minutes=" + minutes + ", message=" + currentMessageId, null);
+        counting = null;
+        logger.log(timerName + "已设置：" + (mode == MODE_DURATION ? lastPickedMinutes + " 分钟" : "当前视频结束"), null);
         restartTicking();
         notifyTick();
     }
 
     void disarm() {
+        disarm("用户取消");
+    }
+
+    void disarm(String reason) {
+        if (isArmed()) logger.log(timerName + "结束：" + reason + "，剩余秒数=" + getRemainingSeconds(), null);
         this.mode = MODE_OFF;
         this.remainingMs = 0L;
         this.lastTickRealtime = 0L;

@@ -41,21 +41,18 @@ public class ModuleMain extends XposedModule {
         StartupNotice notice = new StartupNotice(name, app, getModuleApplicationInfo());
         if (!HostProfile.usesDexKit(name)) {
             installHooks(name, loader, null, notice);
-        } else if (notice.refresh) {
-            // Only DexKit runs off-thread. Host hooks and UI stay on the main looper.
-            Handler main = new Handler(Looper.getMainLooper());
-            new Thread(() -> {
-                NagramDexProfile dex = NagramDexProfile.resolve(app, loader, Xp::log,
-                        step -> main.post(() -> notice.progress(step)));
-                main.post(() -> {
-                    notice.progress(8);
-                    installHooks(name, loader, dex, notice);
-                });
-            }, "NagramTimer-DexKit").start();
-        } else {
-            NagramDexProfile dex = NagramDexProfile.resolve(app, loader, Xp::log, notice::progress);
-            installHooks(name, loader, dex, notice);
+            return;
         }
+        // Acknowledging the notice doesn't guarantee that the DEX cache is still usable.
+        Handler main = new Handler(Looper.getMainLooper());
+        new Thread(() -> {
+            NagramDexProfile dex = NagramDexProfile.resolve(app, loader, Xp::log,
+                    step -> main.post(() -> notice.progress(step)));
+            main.post(() -> {
+                notice.installing();
+                installHooks(name, loader, dex, notice);
+            });
+        }, "NagramTimer-DexKit").start();
     }
 
     private void installHooks(String name, ClassLoader loader, NagramDexProfile dex, StartupNotice notice) {
@@ -64,9 +61,10 @@ public class ModuleMain extends XposedModule {
         try {
             HostProfile profile = HostProfile.discover(name, loader, dex, Xp::log);
             if (profile != null) {
-                checks = profile.bindingChecks();
                 Xp.log("宿主：" + HostProfile.hostDisplayName(name) + " (" + name + ")");
-                status = new NagramXHooks(this, profile).install();
+                NagramXHooks hooks = new NagramXHooks(this, profile);
+                checks = hooks.checks;
+                status = hooks.install();
             }
         } catch (RuntimeException | LinkageError e) {
             Xp.log("安装定时 Hook 失败", e);

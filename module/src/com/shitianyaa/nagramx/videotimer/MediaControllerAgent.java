@@ -112,16 +112,24 @@ final class MediaControllerAgent {
         return 0L;
     }
 
-    void pausePlayback() {
+    boolean pausePlayback() {
         Object c = controller();
-        if (c == null || media.pauseMessage == null) return;
+        if (c == null || media.pauseMessage == null) return false;
         Object message = playingMessage();
-        if (message == null) return;
-        if (media.pauseMessage.getParameterCount() == 2) {
-            bridge.invoke(c, media.pauseMessage, message, true);
-        } else {
-            bridge.invoke(c, media.pauseMessage, message);
-        }
+        if (message == null) return false;
+        Object[] args = media.pauseMessage.getParameterCount() == 2
+                ? new Object[]{message, true} : new Object[]{message};
+        return media.pauseMessage.getReturnType() == void.class
+                ? bridge.invokeVoid(c, media.pauseMessage, args)
+                : Boolean.TRUE.equals(bridge.invoke(c, media.pauseMessage, args));
+    }
+
+    void pauseForTimer(String source, Object target) {
+        boolean accepted = pausePlayback();
+        Object paused = bridge.getField(controller(), media.isPausedField);
+        Object playing = target == null ? null : bridge.invoke(target, player.isPlaying);
+        logger.log(source + "定时到期：暂停请求成功=" + accepted + "，宿主暂停=" + paused
+                + "，播放器播放中=" + playing, null);
     }
 
     boolean play(Object message) {
@@ -499,8 +507,20 @@ final class MediaControllerAgent {
             boolean closed = media.showRoundPip != null
                     ? bridge.invokeVoid(overlay, media.closeOverlay)
                     : bridge.invokeVoid(overlay, media.closeOverlay, false);
-            if (!closed || bridge.getField(controller, media.pipRoundVideoViewField) != overlay) return;
-            bridge.setField(controller, media.pipRoundVideoViewField, null);
+            if (!closed) {
+                logger.log("圆窗关闭调用失败，保留引用", null);
+                return;
+            }
+            Object current = bridge.getField(controller, media.pipRoundVideoViewField);
+            if (current != null && current != overlay) {
+                logger.log("圆窗关闭后已有新实例，保留新窗口状态", null);
+                return;
+            }
+            if (current == overlay && !bridge.setField(controller, media.pipRoundVideoViewField, null)) {
+                logger.log("圆窗关闭后清理引用失败", null);
+                return;
+            }
+            logger.log("圆窗关闭调用完成，引用已清理", null);
         }
         bridge.setField(controller, media.pipSwitchingStateField, 0);
     }

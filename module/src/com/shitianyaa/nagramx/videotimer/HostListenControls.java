@@ -236,18 +236,41 @@ final class HostListenControls {
 
     View seekBar(ListenVideoPage page) {
         Object instance = bridge.newInstance("org.telegram.ui.Components.SeekBarView", context);
-        if (!(instance instanceof View)) return hidden();
-        View view = (View) instance;
-        Method setter = bridge.findMethod(view.getClass(), "setDelegate", 1, method ->
+        return instance instanceof View ? seekBar(page, (View) instance) : hidden();
+    }
+
+    private static Method delegateSetter(HostBridge bridge, Class<?> view) {
+        return bridge.findMethod(view, "setDelegate", 1, method ->
                 method.getParameterTypes()[0].isInterface());
-        if (setter == null) return hidden();
-        Class<?> delegate = setter.getParameterTypes()[0];
-        Method dragMethod = bridge.findMethod(delegate, "onSeekBarDrag", 2, method -> {
+    }
+
+    private static Method dragCallback(HostBridge bridge, Class<?> delegate) {
+        return bridge.findMethod(delegate, "onSeekBarDrag", 2, method -> {
             Class<?>[] params = method.getParameterTypes();
             return method.getReturnType() == void.class
                     && ((params[0] == float.class && params[1] == boolean.class)
                             || (params[0] == boolean.class && params[1] == float.class));
         });
+    }
+
+    private static Method progressSetter(HostBridge bridge, Class<?> type) {
+        Method animated = animatedSetter(bridge, type, "setProgress");
+        return animated != null ? animated : bridge.findMethod(type, "setProgress", float.class);
+    }
+
+    static void checkSeekBar(StartupChecks checks, HostBridge bridge) {
+        Class<?> view = bridge.loadClass(NagramDexProfile.KEY_SBV);
+        Method setter = delegateSetter(bridge, view);
+        checks.record("SeekBarView.onSeekBarDrag", setter != null
+                && dragCallback(bridge, setter.getParameterTypes()[0]) != null);
+        checks.record("SeekBarView.setProgress", progressSetter(bridge, view) != null);
+    }
+
+    View seekBar(ListenVideoPage page, View view) {
+        Method setter = delegateSetter(bridge, view.getClass());
+        if (setter == null) return hidden();
+        Class<?> delegate = setter.getParameterTypes()[0];
+        Method dragMethod = dragCallback(bridge, delegate);
         Method pressMethod = bridge.findMethod(delegate, "onSeekBarPressed", 1, method ->
                 method.getReturnType() == void.class && method.getParameterTypes()[0] == boolean.class);
         if (dragMethod == null) return hidden();
@@ -268,8 +291,7 @@ final class HostListenControls {
             return null;
         });
         if (!bridge.invokeVoid(view, setter, callback)) return hidden();
-        progressSetter = animatedSetter(bridge, view.getClass(), "setProgress");
-        if (progressSetter == null) progressSetter = bridge.findMethod(view.getClass(), "setProgress", float.class);
+        progressSetter = progressSetter(bridge, view.getClass());
         bridge.invokeNamed(view, "setReportChanges", true);
         bridge.invokeNamed(view, "setLineWidth", 4);
         bridge.invokeNamed(view, "setOuterColor", theme.color("player_progress", accent));

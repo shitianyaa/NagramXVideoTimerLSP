@@ -11,6 +11,7 @@ import android.widget.Toast;
 import android.widget.PopupWindow;
 import com.shitianyaa.nagramx.videotimer.core.Xp;
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.Map;
@@ -75,13 +76,27 @@ final class AudioTimerMenu {
         });
     }
 
+    void checkBindings(StartupChecks checks) {
+        sheet.checkBindings(checks);
+        Field button = host.bridge.findField(host.playerUi.alertClass, "optionsButton");
+        checks.record("AudioPlayerAlert.optionsButton", button != null);
+        checks.record("音频定时菜单入口", optionsBuilder != null
+                ? findAddItem(optionsBuilder.getReturnType(), host.bridge.loadClass(NagramDexProfile.KEY_ABMSI)) != null
+                : button != null && host.bridge.findMethod(button.getType(), "addSubItem", 3) != null);
+    }
+
+    private Method findAddItem(Class<?> options, Class<?> itemClass) {
+        if (itemClass == null) return null;
+        return host.bridge.findUniqueByShape(options, "addAudioTimerItem", method ->
+                !Modifier.isStatic(method.getModifiers()) && method.getParameterCount() == 1
+                        && method.getParameterTypes()[0] == itemClass && method.getReturnType() == void.class);
+    }
+
     private void attachOptions(Object options, Object button) {
         if (disposed || !(button instanceof View) || !prepare.getAsBoolean() || rows.containsKey(options)) return;
         Context context = ((View) button).getContext();
-        Class<?> itemClass = host.bridge.loadClass("org.telegram.ui.ActionBar.ActionBarMenuSubItem");
-        Method add = host.bridge.findUniqueByShape(options.getClass(), "addAudioTimerItem", method ->
-                !Modifier.isStatic(method.getModifiers()) && method.getParameterCount() == 1
-                        && method.getParameterTypes()[0] == itemClass && method.getReturnType() == void.class);
+        Class<?> itemClass = host.bridge.loadClass(NagramDexProfile.KEY_ABMSI);
+        Method add = findAddItem(options.getClass(), itemClass);
         if (itemClass == null || add == null) {
             logger.log("音频定时入口不可用：更多菜单缺少原生菜单项追加接口", null);
             return;

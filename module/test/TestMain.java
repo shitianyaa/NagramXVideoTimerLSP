@@ -45,6 +45,8 @@ public final class TestMain {
         check("两项启用失败", StartupChecks.timers(NagramXHooks.InstallResult.FAILED).summary()
                 .equals("共 2 项，成功 0 项，失败 2 项"));
         String stamp = StartupNotice.stamp("host", "module", "1");
+        check("同哈希的不同安装路径仍触发提示", !StartupNotice.stamp("Aa", "module", "1")
+                .equals(StartupNotice.stamp("BB", "module", "1")));
         check("更换宿主包重新提示", !stamp.equals(StartupNotice.stamp("host2", "module", "1")));
         check("更新模块重新提示", !stamp.equals(StartupNotice.stamp("host", "module2", "1")));
         check("解析规则变化重新提示", !stamp.equals(StartupNotice.stamp("host", "module", "2")));
@@ -249,7 +251,8 @@ public final class TestMain {
         System.out.println("\n[VideoBackgroundSession] 暂停冻结倒计时与播放恢复倒计时");
         MutableTimeProvider time = new MutableTimeProvider();
         FakeScheduler scheduler = new FakeScheduler();
-        VideoBackgroundSession session = new VideoBackgroundSession((msg, t) -> {}, time, scheduler);
+        List<String> logs = new ArrayList<>();
+        VideoBackgroundSession session = new VideoBackgroundSession((msg, t) -> logs.add(msg), time, scheduler);
 
         boolean[] playing = new boolean[]{false};
         session.bind(
@@ -271,6 +274,11 @@ public final class TestMain {
         time.time += 5000L;
         scheduler.runNext();
         check("恢复播放后扣除时间（595 秒）", session.getRemainingSeconds() == 595);
+        session.disarm();
+        check("视频日志明确计时状态和手动取消，不包含消息标识",
+                logs.size() == 4 && logs.get(0).contains("视频定时已设置")
+                && logs.get(1).contains("计时暂停") && logs.get(2).contains("计时中")
+                && logs.get(3).contains("用户取消") && logs.stream().noneMatch(s -> s.contains("message=")));
     }
 
     private static void testFormattedRemainingTime() {

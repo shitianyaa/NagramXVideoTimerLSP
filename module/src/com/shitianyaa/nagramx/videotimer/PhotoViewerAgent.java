@@ -8,6 +8,8 @@ import android.view.View;
 import android.widget.Toast;
 
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -85,6 +87,23 @@ final class PhotoViewerAgent {
 
     void scheduleMenuInjection(Object photoViewer) {
         mainHandler.post(() -> injectMenu(photoViewer));
+    }
+
+    // setParentActivity may have run during the DEX scan. Telegram has two singleton
+    // slots, and calling their getters would create a viewer even on an idle launch.
+    void scheduleExistingMenus() {
+        mainHandler.post(() -> {
+            Class<?> type = host.photoViewerClass;
+            try {
+                for (Field field : type.getDeclaredFields()) {
+                    if (field.getType() != type || !Modifier.isStatic(field.getModifiers())) continue;
+                    Object viewer = bridge.getStaticField(type, field.getName());
+                    if (host.isPhotoVisible(viewer)) injectMenu(viewer);
+                }
+            } catch (RuntimeException | LinkageError e) {
+                logger.log("补充现有视频菜单失败", e);
+            }
+        });
     }
 
     private void injectMenu(Object photoViewer) {

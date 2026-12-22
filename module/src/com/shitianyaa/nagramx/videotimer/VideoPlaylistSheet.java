@@ -93,7 +93,7 @@ final class VideoPlaylistSheet {
             if (!VideoSleepTimerSheet.attachBottomSheetContent(bridge, sheet, content)) {
                 throw new IllegalStateException("Host setCustomView unavailable");
             }
-            bridge.invokeNamed(sheet, "fixNavigationBar");
+            VideoSleepTimerSheet.fixNavigationBar(bridge, sheet, theme.activeColor("dialogBackground"));
             sheet.show();
             player.addQueueChangedListener(queueListener);
             viewport.startRefresh();

@@ -37,6 +37,12 @@ final class AudioSleepTimerHooks implements AudioSleepTimerAgent.Playback {
         menu = new AudioTimerMenu(host, theme, strings, logger, agent, this::prepareCurrent);
     }
 
+    void checkBindings(StartupChecks checks) {
+        menu.checkBindings(checks);
+        checks.record("TLRPC.TL_documentAttributeAudio", audioAttribute != null);
+        checks.record("VideoPlayer 音频回调", delegateField != null);
+    }
+
     boolean install() {
         if (installed || disposed) return installed && !disposed;
         if (host.media.audioPlayerField == null || host.media.playMessage == null
@@ -81,7 +87,7 @@ final class AudioSleepTimerHooks implements AudioSleepTimerAgent.Playback {
         HookHandle stopHook = cleanup == null || Modifier.isStatic(cleanup.getModifiers())
                 || cleanup.getReturnType() != void.class ? null : Xp.hook(cleanup, chain -> {
                     Object result = chain.proceed();
-                    if (playDepth == 0 && stateDepth == 0 && media.playingMessage() == null) agent.cancel();
+                    if (playDepth == 0 && stateDepth == 0 && media.playingMessage() == null) agent.cancel("宿主停止播放");
                     return result;
                 });
         if (playHook == null || pauseHook == null || stopHook == null
@@ -112,7 +118,7 @@ final class AudioSleepTimerHooks implements AudioSleepTimerAgent.Playback {
                     : (arg1 instanceof Number ? ((Number) arg1).intValue() : -1);
             if (host.isPhotoVisible(viewer) && host.isVideoMessage(host.messageOf(viewer))
                     && playing && state == MediaControllerAgent.EXO_STATE_READY) {
-                agent.cancel();
+                agent.cancel("切换至前台视频");
             }
             return result;
         });
@@ -222,9 +228,11 @@ final class AudioSleepTimerHooks implements AudioSleepTimerAgent.Playback {
     @Override public void pause(AudioSleepTimerAgent.State expected) {
         AudioSleepTimerAgent.State current = read();
         if (disposed || current == null || current.player != expected.player
-                || !expected.track.equals(current.track)) return;
-        media.pausePlayback();
-        logger.log("音频定时到期，已请求宿主暂停", null);
+                || !expected.track.equals(current.track)) {
+            logger.log("音频定时到期时播放对象已变化，跳过暂停", null);
+            return;
+        }
+        media.pauseForTimer("音频", current.player);
         menu.finished();
     }
 

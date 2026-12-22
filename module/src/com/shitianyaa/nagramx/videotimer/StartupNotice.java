@@ -34,7 +34,8 @@ final class StartupNotice {
             "检查音频定时", "检查播放菜单", "检查消息接口", "启用定时功能"
     };
 
-    final boolean refresh;
+    private boolean requested;
+    private WeakReference<Activity> current = new WeakReference<>(null);
     private final String packageName;
     private final File marker;
     private final String stamp;
@@ -49,13 +50,14 @@ final class StartupNotice {
         this.packageName = packageName;
         marker = new File(host.dataDir, "cache/nagramx-video-timer/startup");
         stamp = stamp(host.sourceDir, module.sourceDir, NagramDexProfile.RULE_VERSION);
-        refresh = !matches(marker, stamp);
-        if (refresh) attach();
+        requested = !matches(marker, stamp);
+        // A cache miss or a failed installation may be reported after the first resume.
+        attach();
     }
 
     // Android assigns fresh APK paths on package replacement, including same-version builds.
     static String stamp(String hostPath, String modulePath, String rules) {
-        return Integer.toHexString(java.util.Objects.hash(hostPath, modulePath, rules));
+        return hostPath + '\0' + modulePath + '\0' + rules;
     }
 
     static boolean matches(File file, String stamp) {
@@ -68,20 +70,29 @@ final class StartupNotice {
 
     void progress(int stage) {
         step = stage;
-        if (resume == null) attach();
+        requested = true;
         LinearLayout view = panel.get();
-        if (view != null) render(view);
+        if (view != null && view.getParent() != null) render(view);
+        else showCurrent();
+    }
+
+    void installing() {
+        if (requested) progress(STAGES.length - 1);
     }
 
     void finish(InstallResult status, StartupChecks checks) {
         bindings = checks;
         result = status;
-        if (!refresh && resume == null && status == InstallResult.ENABLED) return;
+        if (!requested && status == InstallResult.ENABLED) {
+            detach();
+            return;
+        }
+        requested = true;
         LinearLayout view = panel.get();
         if (view != null && view.getParent() != null) {
             complete((Activity) view.getContext(), view);
-        } else if (resume == null) {
-            attach();
+        } else {
+            showCurrent();
         }
     }
 
@@ -91,7 +102,8 @@ final class StartupNotice {
                 Object value = chain.proceed();
                 Activity activity = (Activity) chain.getThisObject();
                 if (resume != null && packageName.equals(activity.getPackageName())) {
-                    activity.getWindow().getDecorView().post(() -> show(activity));
+                    current = new WeakReference<>(activity);
+                    activity.getWindow().getDecorView().post(this::showCurrent);
                 }
                 return value;
             });
@@ -100,8 +112,9 @@ final class StartupNotice {
         }
     }
 
-    private void show(Activity activity) {
-        if (resume == null || activity.isFinishing() || activity.isDestroyed()) return;
+    private void showCurrent() {
+        Activity activity = current.get();
+        if (!requested || resume == null || activity == null || activity.isFinishing() || activity.isDestroyed()) return;
         LinearLayout view = panel.get();
         if (view != null && view.getContext() == activity && view.getParent() != null) return;
         if (view != null) remove(view);
@@ -238,10 +251,15 @@ final class StartupNotice {
         card.addView(row, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     }
 
+    private void detach() {
+        if (resume != null) resume.unhook();
+        resume = null;
+        current.clear();
+    }
+
     private void acknowledge(LinearLayout card) {
         if (resume == null || panel.get() != card) return;
-        resume.unhook();
-        resume = null;
+        detach();
         remove(card);
         try {
             Files.createDirectories(marker.getParentFile().toPath());

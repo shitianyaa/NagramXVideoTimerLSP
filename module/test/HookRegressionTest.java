@@ -43,6 +43,10 @@ final class HookRegressionTest {
     }
 
     private HookRegressionTest(boolean installAllHooks, boolean r8Host, String rejectedHook) throws Exception {
+        this(installAllHooks, r8Host, rejectedHook, true);
+    }
+
+    private HookRegressionTest(boolean installAllHooks, boolean r8Host, String rejectedHook, boolean bindClose) throws Exception {
         current = this;
         MediaController.instance = controller;
         PhotoViewer.instance = new PhotoViewer();
@@ -58,9 +62,13 @@ final class HookRegressionTest {
         classes.put(NagramDexProfile.KEY_APC, ThumbnailCell.class.getName());
         classes.put(NagramDexProfile.KEY_IL, (r8Host ? R8ThumbnailLoader.class : ThumbnailLoader.class).getName());
         if (r8Host) {
+            classes.put(NagramDexProfile.KEY_AL, ObfuscatedApplication.class.getName());
+            fields.put("al.context", new NagramDexProfile.FieldSpec(
+                    ObfuscatedApplication.class.getName(), "b", android.content.Context.class.getName()));
+            methods.put("mc.getProgressMs", methodSpec(MediaController.class, "B", MessageObject.class.getName()));
             classes.put(NagramDexProfile.KEY_PRVV, ModernPip.class.getName());
             methods.put("mc.showRoundPip", methodSpec(MediaController.class, "w0", Bitmap.class.getName()));
-            methods.put("prvv.close", methodSpec(ModernPip.class, "b"));
+            if (bindClose) methods.put("prvv.close", methodSpec(ModernPip.class, "b"));
             fields.put("mc.pipRoundVideoView", new NagramDexProfile.FieldSpec(
                     MediaController.class.getName(), "I0", ModernPip.class.getName()));
             classes.put(NagramDexProfile.KEY_FCV, barClass.getName());
@@ -743,6 +751,93 @@ final class HookRegressionTest {
         BitmapFactory.nextDecoded = null;
     }
 
+    static final class ObfuscatedApplication {
+        static volatile android.content.Context b;
+    }
+
+    private static void verifyStartupBindings() throws Exception {
+        HookRegressionTest missing = new HookRegressionTest();
+        List<String> gaps = missing.hooks.checks.failures;
+        TestMain.check("应用上下文与通知进度缺失会列入启动提示",
+                gaps.contains("ApplicationLoader.applicationContext") && gaps.contains("MediaController.getProgressMs"));
+        TestMain.check("原名播放状态和可用的暂停入口不误报",
+                !gaps.contains("VideoPlayer.getPlaybackState") && !gaps.contains("MediaController.pauseMessage"));
+        HookRegressionTest bound = new HookRegressionTest(false, true);
+        try {
+            ObfuscatedApplication.b = allocate(android.content.ContextWrapper.class);
+            TestMain.check("混淆应用上下文支持初始化完成后读取",
+                    bound.host.getAppContext() == ObfuscatedApplication.b
+                            && !bound.hooks.checks.failures.contains("ApplicationLoader.applicationContext"));
+        } finally {
+            ObfuscatedApplication.b = null;
+        }
+        MessageObject video = new MessageObject(1);
+        bound.start(video, new MessageObject(2));
+        bound.controller.videoPlayer.position = 12345L;
+        TestMain.check("通知读取当前进度而非总时长",
+                Long.valueOf(12345L).equals(bound.host.bridge.invoke(bound.controller, bound.host.media.getProgressMs, video))
+                        && !bound.hooks.checks.failures.contains("MediaController.getProgressMs"));
+        List<String> logs = new ArrayList<>();
+        MediaControllerAgent media = new MediaControllerAgent(bound.host, bound.session, (m, t) -> logs.add(m));
+        media.pauseForTimer("后台视频", bound.controller.videoPlayer);
+        TestMain.check("到期日志回读暂停标记和播放器实际状态",
+                logs.stream().anyMatch(m -> m.contains("宿主暂停=true") && m.contains("播放器播放中=false")));
+        ModernPip replacement = new ModernPip();
+        bound.controller.I0 = new ModernPip() {
+            @Override void b() { bound.controller.I0 = replacement; }
+        };
+        media.closeRoundVideoOverlay(bound.controller);
+        TestMain.check("关窗回调替换实例时不清理新窗口", bound.controller.I0 == replacement && !replacement.closed);
+    }
+
+    private static void verifyLateMenuInjection() throws Exception {
+        List<Runnable> tasks = new ArrayList<>();
+        android.os.Handler.onPost = tasks::add;
+        try {
+            new HookRegressionTest(true, true);
+            PhotoViewer.instance2 = new PhotoViewer();
+            PhotoViewer.instance2.visible = true;
+            PhotoViewer.instance2.videoItem = new PhotoViewer.VideoMenu();
+            tasks.forEach(Runnable::run);
+            TestMain.check("异步安装后补查已打开的第二个播放器菜单，跳过隐藏实例",
+                    PhotoViewer.instance2.parentLookups == 1 && PhotoViewer.instance.parentLookups == 0);
+        } finally {
+            android.os.Handler.onPost = null;
+            PhotoViewer.instance2 = null;
+            android.os.Handler.runPendingReopens();
+        }
+    }
+
+    private void verifyPartialRoundOverlay() throws Throwable {
+        start(new MessageObject(1), new MessageObject(2));
+        call(controller, "w0", new Class<?>[]{Bitmap.class}, (Object) null);
+        TestMain.check("新版圆窗缺少关闭方法时保留宿主显示逻辑",
+                host.media.showRoundPip != null && host.media.closeOverlay == null && controller.I0 != null);
+    }
+
+    static final class SeekView extends View {
+        interface Delegate { void onSeekBarDrag(boolean stop, float progress); }
+        Delegate delegate;
+        float progress;
+        boolean animated;
+        SeekView(android.content.Context context) { super(context); }
+        void setDelegate(Delegate delegate) { this.delegate = delegate; }
+        void setProgress(boolean animated, float progress) { this.animated = animated; this.progress = progress; }
+        void setProgress(float progress) { this.progress = progress; }
+    }
+
+    private void verifySeekView() throws Exception {
+        HostListenControls controls = new HostListenControls(null, host, new HostTheme(host.bridge, null),
+                new HostStrings(host.bridge, null), 0, 0);
+        SeekView view = allocate(SeekView.class);
+        View bound = controls.seekBar(allocate(ListenVideoPage.class), view);
+        controls.updateProgress(bound, 0.35f, true);
+        TestMain.check("Telegram 进度条完成委托绑定并优先使用动画参数在前的双参方法",
+                bound == view && view.delegate != null && view.progress == 0.35f && view.animated);
+        controls.updateProgress(bound, 0.75f, false);
+        TestMain.check("进度条连续更新时传递最新进度和动画开关", view.progress == 0.75f && !view.animated);
+    }
+
     private void verifyRoundOverlay(boolean modern) throws Throwable {
         start(new MessageObject(1), new MessageObject(2));
         Method expire = NagramXHooks.class.getDeclaredMethod("onTimerExpired");
@@ -775,6 +870,10 @@ final class HookRegressionTest {
 
     static void run() {
         try {
+            verifyStartupBindings();
+            verifyLateMenuInjection();
+            new HookRegressionTest(true, true, null, false).verifyPartialRoundOverlay();
+            new HookRegressionTest().verifySeekView();
             new HookRegressionTest(true, true).verifyRoundOverlay(true);
             new HookRegressionTest(true).verifyRoundOverlay(false);
             verifyCancelledHandoffs();
@@ -1139,6 +1238,7 @@ class ModernPip {
 }
 
 class MediaController {
+    long B(MessageObject message) { return playingMessageObject == message ? videoPlayer.position : -1L; }
     boolean showBeforeMessage;
     ModernPip I0;
     void w0(Bitmap bitmap) { I0 = new ModernPip(); }
@@ -1320,6 +1420,9 @@ class VideoPlayer {
 }
 class PhotoViewer {
     static PhotoViewer instance;
+    static PhotoViewer instance2;
+    int parentLookups;
+    android.app.Activity getParentActivity() { parentLookups++; return parentActivity; }
     static PhotoViewer getInstance() { return instance; }
     android.app.Activity parentActivity;
     VideoMenu videoItem;

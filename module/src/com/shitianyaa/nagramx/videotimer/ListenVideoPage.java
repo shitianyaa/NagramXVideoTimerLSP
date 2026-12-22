@@ -122,11 +122,7 @@ final class ListenVideoPage {
         bridge.invokeNamed(dialog, "setCanDismissWithTouchOutside", true);
         bridge.setField(dialog, "fullWidth", true);
         bridge.invokeNamed(dialog, "setBackgroundColor", background);
-        if (bridge.findMethod(sheetClass, "fixNavigationBar", 1) != null) {
-            bridge.invokeNamed(dialog, "fixNavigationBar", background);
-        } else {
-            bridge.invokeNamed(dialog, "fixNavigationBar");
-        }
+        VideoSleepTimerSheet.fixNavigationBar(bridge, dialog, background);
         bridge.invokeNamed(dialog, "setUseLightStatusBar", false);
         dialog.setOnDismissListener(d -> {
             main.removeCallbacks(update);

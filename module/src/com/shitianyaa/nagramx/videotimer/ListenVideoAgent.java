@@ -72,6 +72,12 @@ final class ListenVideoAgent {
         });
     }
 
+    void checkBindings(StartupChecks checks) {
+        checks.record("SharedVideoMedia 分页", sharedMedia.available());
+        checks.record("MediaController 播放倍速", canSetSpeed());
+        HostListenControls.checkSeekBar(checks, bridge);
+    }
+
     View addMenuItem(Object viewer, Activity activity, Object menu) {
         String label = strings.get(activity, "ListenVideo");
         Object item = bridge.invoke(menu, host.photo.addVideoMenuItem, MENU_ID, 0, label);
