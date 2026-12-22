@@ -2,6 +2,19 @@
 
 本项目的版本记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式，并使用[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.3.3] - 2026-12-22
+
+### 新增
+
+- 实验性支持原版 Telegram Android 13.4.6（74211）。在 LSPosed 作用域中勾选 Telegram，强制停止并重新打开应用即可启用。
+- 首次启动或更新后显示兼容性检测结果，方便确认听视频和定时功能是否可用。
+
+### 修复
+
+- 修复后台听视频时切换视频或定时结束后可能残留圆形悬浮窗的问题。
+- 将兼容性扫描移到后台，并为扫描期间已打开的播放器补上「听视频」菜单。
+- 修正播放进度读取和定时面板显示，避免取消定时后继续调度检查。
+
 ## [1.3.2] - 2026-12-10
 
 ### 兼容
@@ -144,6 +157,7 @@
 - 模块状态页、运行时签名探测、日志和安全停用机制。
 - GitHub Actions 自动构建、检查和标签发布流程。
 
+[1.3.3]: https://github.com/Xposed-Modules-Repo/com.shitianyaa.nagramx.videotimer/releases/tag/10303-1.3.3
 [1.3.2]: https://github.com/Xposed-Modules-Repo/com.shitianyaa.nagramx.videotimer/releases/tag/10302-1.3.2
 [1.3.1]: https://github.com/Xposed-Modules-Repo/com.shitianyaa.nagramx.videotimer/releases/tag/10301-1.3.1
 [1.3.0]: https://github.com/Xposed-Modules-Repo/com.shitianyaa.nagramx.videotimer/releases/tag/10300-1.3.0

@@ -26,7 +26,7 @@
 
 模块通过 LSPosed 管理，播放和定时都在宿主应用内操作。
 
-**1.3.2（10302）** 支持从官网分发的 Nagram 和 NagramX。使用 NiagramX 的用户可继续安装 [1.3.1（10301）](https://github.com/Xposed-Modules-Repo/com.shitianyaa.nagramx.videotimer/releases/tag/10301-1.3.1)。
+**1.3.3（10303）** 支持官网分发的 Nagram 和 NagramX，并新增对原版 Telegram 的实验性支持。使用 NiagramX 的用户可继续安装 [1.3.1（10301）](https://github.com/Xposed-Modules-Repo/com.shitianyaa.nagramx.videotimer/releases/tag/10301-1.3.1)。
 
 1.3.2 移除了模块热重载入口和配置。更新模块后，请强制停止并重新打开宿主应用。
 
@@ -78,7 +78,7 @@
 | Nagram（`xyz.nextalone.nagram`） | `13.4.4`（1266） | 较早的 Debug 构建验证了后台听视频及页内、系统媒体切换。 |
 | NagramX（`nu.gpu.nagram`） | `12.9.2-4335a2e`（1260） | 公开版 1.3.1 记录了视频切换、跨视频定时、顶部播放栏、系统媒体控制和返回画面。 |
 
-当前源码新增 Telegram Android（`org.telegram.messenger`）实验性适配，目标版本为 13.4.6（74211），支持读取分包安装的 DEX 指纹。使用时请在 LSPosed 的模块作用域中勾选 Telegram，再强制停止并重新打开应用。已发布的 1.3.2 不包含此适配。
+1.3.3 新增 Telegram Android（`org.telegram.messenger`）实验性适配，目标版本为 13.4.6（74211），支持读取分包安装的 DEX 指纹。使用时请在 LSPosed 的模块作用域中勾选 Telegram，再强制停止并重新打开应用。首次启动时，模块会显示兼容性检测结果。
 
 兼容检查可通过下方的 JVM 回归命令运行。
 
