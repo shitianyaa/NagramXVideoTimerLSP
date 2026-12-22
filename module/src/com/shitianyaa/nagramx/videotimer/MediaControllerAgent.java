@@ -496,9 +496,12 @@ final class MediaControllerAgent {
         if (controller == null) return;
         Object overlay = bridge.getField(controller, media.pipRoundVideoViewField);
         if (overlay != null) {
-            bridge.invokeNamed(overlay, "close", false);
+            boolean closed = media.showRoundPip != null
+                    ? bridge.invokeVoid(overlay, media.closeOverlay)
+                    : bridge.invokeVoid(overlay, media.closeOverlay, false);
+            if (!closed || bridge.getField(controller, media.pipRoundVideoViewField) != overlay) return;
+            bridge.setField(controller, media.pipRoundVideoViewField, null);
         }
-        bridge.setField(controller, media.pipRoundVideoViewField, null);
         bridge.setField(controller, media.pipSwitchingStateField, 0);
     }
 

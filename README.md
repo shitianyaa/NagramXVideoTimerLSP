@@ -4,7 +4,7 @@
 
 # Nagram 定时播放
 
-**为 Nagram 和 NagramX 提供后台听视频与音视频定时关闭。**
+**为 Nagram、NagramX 和 Telegram 提供后台听视频与音视频定时关闭。**
 
 [![LSPosed](https://img.shields.io/badge/Powered_by-LSPosed-E87DA6?style=flat-square&logo=android&logoColor=white)](#兼容范围)
 [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](#兼容范围)
@@ -78,7 +78,9 @@
 | Nagram（`xyz.nextalone.nagram`） | `13.4.4`（1266） | 较早的 Debug 构建验证了后台听视频及页内、系统媒体切换。 |
 | NagramX（`nu.gpu.nagram`） | `12.9.2-4335a2e`（1260） | 公开版 1.3.1 记录了视频切换、跨视频定时、顶部播放栏、系统媒体控制和返回画面。 |
 
-兼容检查可通过下方的 JVM 回归命令运行。当前适配范围为单 APK 安装的宿主。
+当前源码新增 Telegram Android（`org.telegram.messenger`）实验性适配，目标版本为 13.4.6（74211），支持读取分包安装的 DEX 指纹。使用时请在 LSPosed 的模块作用域中勾选 Telegram，再强制停止并重新打开应用。已发布的 1.3.2 不包含此适配。
+
+兼容检查可通过下方的 JVM 回归命令运行。
 
 听视频时，系统媒体卡片只显示队列里有视频可切的方向。卡片上找不到切换按钮时，也可以从「听视频」页切换。
 

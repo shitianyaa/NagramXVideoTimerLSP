@@ -2,7 +2,6 @@ package com.shitianyaa.nagramx.videotimer;
 
 import android.app.Activity;
 import android.content.Context;
-import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.view.SurfaceView;
 import android.view.TextureView;
@@ -212,6 +211,8 @@ final class MediaControllerMembers {
     final Method updateVideoState;
     final Method canStartMusicPlayerService;
     final Method setCurrentVideoVisible;
+    final Method showRoundPip;
+    final Method closeOverlay;
     final List<Method> setTextureView;
     final Method getDuration;
     final Method getProgressMs;
@@ -352,7 +353,13 @@ final class MediaControllerMembers {
         currentAspectRatioFrameLayoutField = bridge.findField(type, "currentAspectRatioFrameLayout");
         currentTextureViewContainerField = bridge.findField(type, "currentTextureViewContainer");
         currentAspectRatioReadyField = bridge.findField(type, "currentAspectRatioFrameLayoutReady");
+        showRoundPip = bridge.findMethod(type, "showRoundPip", 1, m ->
+                m.getParameterTypes()[0] == android.graphics.Bitmap.class && m.getReturnType() == void.class);
         pipRoundVideoViewField = bridge.findField(type, "pipRoundVideoView");
+        closeOverlay = pipRoundVideoViewField == null ? null : bridge.findMethod(
+                pipRoundVideoViewField.getType(), "close", showRoundPip == null ? 1 : 0,
+                m -> m.getReturnType() == void.class && (m.getParameterCount() == 0
+                        || m.getParameterTypes()[0] == boolean.class));
         pipSwitchingStateField = bridge.findField(type, "pipSwitchingState");
         baseActivityField = bridge.findField(type, "baseActivity");
         playerNumField = bridge.findField(type, "playerNum");
@@ -757,17 +764,24 @@ final class HostProfile {
     /** 官网 Nagram。 */
     static final String PACKAGE_NAGRAM = "xyz.nextalone.nagram";
 
+    static final String PACKAGE_TELEGRAM = "org.telegram.messenger";
+
     /** 受支持宿主，顺序即状态页展示顺序。 */
     static final List<String> SUPPORTED_PACKAGES = Collections.unmodifiableList(
-            Arrays.asList(PACKAGE_NAGRAMX, PACKAGE_NAGRAM));
+            Arrays.asList(PACKAGE_NAGRAMX, PACKAGE_NAGRAM, PACKAGE_TELEGRAM));
 
     static boolean isSupportedPackage(String packageName) {
         return packageName != null && SUPPORTED_PACKAGES.contains(packageName);
     }
 
+    static boolean usesDexKit(String packageName) {
+        return PACKAGE_NAGRAM.equals(packageName) || PACKAGE_TELEGRAM.equals(packageName);
+    }
+
     static String hostDisplayName(String packageName) {
         if (PACKAGE_NAGRAMX.equals(packageName)) return "NagramX";
         if (PACKAGE_NAGRAM.equals(packageName)) return "Nagram";
+        if (PACKAGE_TELEGRAM.equals(packageName)) return "Telegram";
         return packageName != null ? packageName : "unknown";
     }
 
@@ -865,7 +879,8 @@ final class HostProfile {
 
         this.dialogObjectClass = bridge.loadClass("org.telegram.messenger.DialogObject");
         this.getPeerDialogId = bridge.findMethod(dialogObjectClass, "getPeerDialogId", 1, m ->
-                Modifier.isStatic(m.getModifiers()) && m.getParameterTypes()[0].getName().endsWith("$Peer"));
+                Modifier.isStatic(m.getModifiers()) && m.getReturnType() == long.class
+                        && m.getParameterTypes()[0].getName().endsWith("$Peer"));
 
         this.tl = new TlMembers(bridge);
 
@@ -886,14 +901,12 @@ final class HostProfile {
         this.fileLoaderGetClosestPhotoSize = bridge.findMethod(fileLoaderClass, "getClosestPhotoSizeWithSize", 2);
     }
 
-    static HostProfile discover(String packageName, ClassLoader classLoader, ApplicationInfo app,
+    static HostProfile discover(String packageName, ClassLoader classLoader, NagramDexProfile nagramDex,
                                 HostBridge.Logger logger) {
         HostBridge bridge = new HostBridge(classLoader, logger);
-        NagramDexProfile nagramDex = null;
-        if (PACKAGE_NAGRAM.equals(packageName)) {
-            nagramDex = NagramDexProfile.resolve(app, classLoader, logger);
+        if (usesDexKit(packageName)) {
             if (nagramDex == null || !NagramDexProfile.hasMinimumCore(nagramDex)) {
-                logger.log("Nagram DexKit 核心类解析失败，停止安装 Hook", null);
+                logger.log("DexKit 核心类解析失败，停止安装 Hook", null);
                 return null;
             }
             bridge.bindClasses(nagramDex.classes);
@@ -1184,42 +1197,40 @@ final class HostProfile {
         return Boolean.TRUE.equals(val);
     }
 
-    String describeGaps() {
-        List<String> gaps = new ArrayList<>();
-        if (photo.videoItemField == null) gaps.add("PhotoViewer.videoItem");
-        else if (photo.addVideoMenuItem == null) gaps.add("ActionBarMenuItem.addSubItem");
-        if (photo.videoPlayerField == null) gaps.add("PhotoViewer.videoPlayer");
-        if (photo.closePhoto == null) gaps.add("PhotoViewer.closePhoto");
-        if (photo.imagesArrField == null) gaps.add("PhotoViewer.imagesArr");
-        if (media.injectVideoPlayer == null && !canManualInjectVideoPlayer()) {
-            gaps.add("MediaController.injectVideoPlayer");
-        }
-        if (media.cleanupPlayer4 == null) gaps.add("MediaController.cleanupPlayer/4");
-        if (media.playMessage == null) gaps.add("MediaController.playMessage");
-        if (media.updateVideoState == null) gaps.add("MediaController.updateVideoState");
-        if (media.canStartMusicPlayerService == null) gaps.add("MediaController.canStartMusicPlayerService");
-        if (media.playlistField == null) gaps.add("MediaController.playlist");
-        if (media.playlistMapField == null) gaps.add("MediaController.playlistMap");
-        if (media.currentPlaylistNumField == null) gaps.add("MediaController.currentPlaylistNum");
-        if (media.pipRoundVideoViewField == null) gaps.add("MediaController.pipRoundVideoView");
-        if (player.setStreamType == null) gaps.add("VideoPlayer.setStreamType");
-        if (player.setDelegate == null && player.delegateField == null) gaps.add("VideoPlayer.setDelegate");
-        if (pipRoundVideoViewClass == null) gaps.add("PipRoundVideoView");
-        if (musicPlayerServiceClass == null) gaps.add("MusicPlayerService");
-        if (message.isMusic == null) gaps.add("MessageObject.isMusic");
-        if (musicService.createNotification == null) gaps.add("MusicPlayerService.createNotification");
-        if (musicService.updatePlaybackState == null) gaps.add("MusicPlayerService.updatePlaybackState");
-        if (getPeerName == null) gaps.add("MessagesController.getPeerName");
-        if (message.isVideoMessageStatic == null) gaps.add("MessageObject.isVideoMessage(static)");
-        if (getPeerDialogId == null) gaps.add("DialogObject.getPeerDialogId");
-        if (tl.fwdFrom == null) gaps.add("TLRPC.Message.fwd_from");
+    StartupChecks bindingChecks() {
+        StartupChecks checks = new StartupChecks();
+        checks.record("PhotoViewer.videoItem", photo.videoItemField != null);
+        checks.record("ActionBarMenuItem.addSubItem", photo.addVideoMenuItem != null);
+        checks.record("PhotoViewer.videoPlayer", photo.videoPlayerField != null);
+        checks.record("PhotoViewer.closePhoto", photo.closePhoto != null);
+        checks.record("PhotoViewer.imagesArr", photo.imagesArrField != null);
+        checks.record("MediaController.injectVideoPlayer", media.injectVideoPlayer != null || canManualInjectVideoPlayer());
+        checks.record("MediaController.cleanupPlayer/4", media.cleanupPlayer4 != null);
+        checks.record("MediaController.playMessage", media.playMessage != null);
+        checks.record("MediaController.updateVideoState", media.updateVideoState != null);
+        checks.record("MediaController.canStartMusicPlayerService", media.canStartMusicPlayerService != null);
+        checks.record("MediaController.playlist", media.playlistField != null);
+        checks.record("MediaController.playlistMap", media.playlistMapField != null);
+        checks.record("MediaController.currentPlaylistNum", media.currentPlaylistNumField != null);
+        checks.record("MediaController.pipRoundVideoView", media.pipRoundVideoViewField != null);
+        checks.record("roundPip.close", media.closeOverlay != null);
+        checks.record("VideoPlayer.setStreamType", player.setStreamType != null);
+        checks.record("VideoPlayer.setDelegate", player.setDelegate != null || player.delegateField != null);
+        checks.record("PipRoundVideoView", pipRoundVideoViewClass != null);
+        checks.record("MusicPlayerService", musicPlayerServiceClass != null);
+        checks.record("MessageObject.isMusic", message.isMusic != null);
+        checks.record("MusicPlayerService.createNotification", musicService.createNotification != null);
+        checks.record("MusicPlayerService.updatePlaybackState", musicService.updatePlaybackState != null);
+        checks.record("MessagesController.getPeerName", getPeerName != null);
+        checks.record("MessageObject.isVideoMessage(static)", message.isVideoMessageStatic != null);
+        checks.record("DialogObject.getPeerDialogId", getPeerDialogId != null);
+        checks.record("TLRPC.Message.fwd_from", tl.fwdFrom != null);
 
-        if (gaps.isEmpty()) return "无";
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < gaps.size(); i++) {
-            if (i > 0) sb.append(", ");
-            sb.append(gaps.get(i));
-        }
-        return sb.toString();
+        return checks;
+    }
+
+    String describeGaps() {
+        List<String> gaps = bindingChecks().failures;
+        return gaps.isEmpty() ? "无" : String.join(", ", gaps);
     }
 }

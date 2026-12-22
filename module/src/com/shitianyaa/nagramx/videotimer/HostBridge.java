@@ -99,7 +99,7 @@ final class HostBridge {
                 if (predicate == null || predicate.test(method)) out.add(method);
             }
             if (firstOnly && out.size() > 1) {
-                logger.log("Nagram DexKit 方法绑定不唯一：" + type.getName() + "." + name, null);
+                logger.log("DexKit 方法绑定不唯一：" + type.getName() + "." + name, null);
                 return Collections.emptyList();
             }
             return out;
