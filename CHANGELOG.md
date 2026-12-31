@@ -2,6 +2,17 @@
 
 本项目的版本记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式，并使用[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.3.4] - 2026-12-30
+
+### 兼容
+
+- 新增官网版 Telegram 包名 `org.telegram.messenger.web`（同步加入模块作用域），兼容原版 Telegram 13.5.0（74949）。
+
+### 修复
+
+- 移除对易被 R8 混淆的 `TLRPC$` 类名（`Peer`、`InputPeer`、`MessageFwdHeader`、`TL_game`、`User`、`messages_Messages`）的硬编码依赖，改为从保留的锚点字段和结构特征推导，修复 `DialogObject` 等核心解析中断的问题。
+- 兼容 Telegram 13.5.0 的播放入口（`isVideo()` 包装）、6 参 `MCVideoPlayerDelegate` 构造、被 R8 合并的 `SessionCallback` 以及新增 `System.nanoTime()` 高精度进度重载；同类回调跳过重复 hook。
+
 ## [1.3.3] - 2026-12-22
 
 ### 新增
@@ -157,6 +168,7 @@
 - 模块状态页、运行时签名探测、日志和安全停用机制。
 - GitHub Actions 自动构建、检查和标签发布流程。
 
+[1.3.4]: https://github.com/Xposed-Modules-Repo/com.shitianyaa.nagramx.videotimer/releases/tag/10304-1.3.4
 [1.3.3]: https://github.com/Xposed-Modules-Repo/com.shitianyaa.nagramx.videotimer/releases/tag/10303-1.3.3
 [1.3.2]: https://github.com/Xposed-Modules-Repo/com.shitianyaa.nagramx.videotimer/releases/tag/10302-1.3.2
 [1.3.1]: https://github.com/Xposed-Modules-Repo/com.shitianyaa.nagramx.videotimer/releases/tag/10301-1.3.1
