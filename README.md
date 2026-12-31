@@ -86,7 +86,7 @@
 
 ## 构建与反馈
 
-本地构建建议使用与 CI 一致的 **JDK 21**。Android SDK 默认使用 `platforms;android-37.0` 和 `build-tools;37.0.0`。可用 `JAVA_HOME` 指定 JDK，用 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT` 指定 SDK。[构建版本配置](https://github.com/shitianyaa/NagramXVideoTimerLSP/blob/main/module.properties)
+本地构建建议使用 **JDK 21**。Android SDK 默认使用 `platforms;android-37.0` 和 `build-tools;37.0.0`。可用 `JAVA_HOME` 指定 JDK，用 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT` 指定 SDK。[构建版本配置](https://github.com/shitianyaa/NagramXVideoTimerLSP/blob/main/module.properties)
 
 首次构建会下载并校验 DexKit 依赖。构建脚本直接调用 JDK 和 Android SDK 工具完成编译、16 KB 页对齐与签名校验。[依赖清单](https://github.com/shitianyaa/NagramXVideoTimerLSP/blob/main/module/deps.manifest) · [构建工具](https://github.com/shitianyaa/NagramXVideoTimerLSP/blob/main/module/tools/ModuleBuild.java)
 
@@ -104,7 +104,7 @@ bash module/test/run_test.sh
 
 默认构建输出 `build/NagramTimer-v<版本>-debug.apk`，指定 `-Release` 或 `--release` 时输出 `build/NagramTimer-v<版本>-release.apk`。设置 `REQUIRE_RELEASE_SIGNING=true` 可要求 Release 构建使用配置的正式签名。[签名配置示例](https://github.com/shitianyaa/NagramXVideoTimerLSP/blob/main/keystore.properties.example)
 
-发布标签采用 `versionCode-versionName`，如 `10305-1.3.5`。推送标签后，CI 会自动构建正式签名包、从更新日志提取版本说明，并使用同份 APK 发布到源码仓，同时在配置 `OFFICIAL_REPO_TOKEN` 后同步 `README.md` 与 Release 到 LSPosed 模块仓库。
+发布标签采用 `versionCode-versionName`，如 `10305-1.3.5`。本地完成测试和正式签名构建后，将同一份 APK 与更新日志说明同步发布到源码仓与 LSPosed 模块仓库，并保持两仓 `README.md` 一致。
 
 在 GitHub Issues 反馈时，请附上宿主版本、构建号、LSPosed 版本和模块日志。
 
