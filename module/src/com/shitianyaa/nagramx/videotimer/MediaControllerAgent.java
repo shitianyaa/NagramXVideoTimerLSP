@@ -374,14 +374,16 @@ final class MediaControllerAgent {
         try {
             for (Constructor<?> ctor : delegateClass.getDeclaredConstructors()) {
                 Class<?>[] p = ctor.getParameterTypes();
-                if (p.length == 5
+                if ((p.length == 5 || (p.length == 6 && !p[5].isPrimitive()))
                         && p[0].isInstance(controller)
                         && p[1] == int.class
                         && p[2].isInstance(message)
                         && p[3] == int[].class
                         && p[4] == boolean.class) {
                     ctor.setAccessible(true);
-                    return ctor.newInstance(controller, tag, message, null, true);
+                    return p.length == 5
+                            ? ctor.newInstance(controller, tag, message, null, true)
+                            : ctor.newInstance(controller, tag, message, null, true, null);
                 }
             }
         } catch (Throwable t) {

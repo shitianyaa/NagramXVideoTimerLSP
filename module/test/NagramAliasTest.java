@@ -538,6 +538,16 @@ final class NagramAliasTest {
 
     static final class Peer {}
     static final class InputPeer {}
+    static final class ObfuscatedFwdHeader {
+        String from_name;
+        Peer from_id;
+    }
+    static final class FakeMessage {
+        String message;
+        ObfuscatedFwdHeader fwd_from;
+        Peer from_id;
+        Peer peer_id;
+    }
 
     static final class FakeDialogObject {
         static long a(Peer peer) { return -42L; }
@@ -561,6 +571,11 @@ final class NagramAliasTest {
             TestMain.check(path + "不混用 InputPeer 重载",
                     bridge.findMethod(owner, "getPeerDialogId", InputPeer.class) == null);
         }
+        HostBridge tlBridge = new HostBridge(NagramAliasTest.class.getClassLoader(), (m, t) -> {});
+        tlBridge.bindClasses(Collections.singletonMap("org.telegram.tgnet.TLRPC$Message", FakeMessage.class.getName()));
+        TlMembers tl = new TlMembers(tlBridge);
+        TestMain.check("TlMembers 从 fwd_from 字段推导混淆后的转发头类型",
+                tl.peerId != null && tl.fwdFrom != null && tl.fwdFromName != null && tl.fwdFromId != null);
     }
 
     static final class PlaybackControls {
@@ -627,10 +642,13 @@ final class NagramAliasTest {
         TestMain.check("原版 Telegram 主进程使用混淆绑定",
                 HostProfile.isSupportedPackage("org.telegram.messenger")
                         && HostProfile.usesDexKit("org.telegram.messenger")
-                        && "Telegram".equals(HostProfile.hostDisplayName("org.telegram.messenger")));
+                        && "Telegram".equals(HostProfile.hostDisplayName("org.telegram.messenger"))
+                        && HostProfile.isSupportedPackage("org.telegram.messenger.web")
+                        && HostProfile.usesDexKit("org.telegram.messenger.web")
+                        && "Telegram".equals(HostProfile.hostDisplayName("org.telegram.messenger.web")));
         TestMain.check("排除 Telegram 子进程及其他包名",
                 !HostProfile.isSupportedPackage("org.telegram.messenger:push")
-                        && !HostProfile.isSupportedPackage("org.telegram.messenger.web")
+                        && !HostProfile.isSupportedPackage("org.telegram.messenger.web:push")
                         && !HostProfile.usesDexKit("top.nkbe.niagram"));
         TestMain.check("保留 Nagram 混淆绑定和 NagramX 原名绑定",
                 HostProfile.usesDexKit(HostProfile.PACKAGE_NAGRAM)

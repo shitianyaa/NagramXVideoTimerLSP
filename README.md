@@ -78,7 +78,7 @@
 | Nagram（`xyz.nextalone.nagram`） | `13.4.4`（1266） | 较早的 Debug 构建验证了后台听视频及页内、系统媒体切换。 |
 | NagramX（`nu.gpu.nagram`） | `12.9.2-4335a2e`（1260） | 公开版 1.3.1 记录了视频切换、跨视频定时、顶部播放栏、系统媒体控制和返回画面。 |
 
-1.3.3 新增 Telegram Android（`org.telegram.messenger`）实验性适配，目标版本为 13.4.6（74211），支持读取分包安装的 DEX 指纹。使用时请在 LSPosed 的模块作用域中勾选 Telegram，再强制停止并重新打开应用。首次启动时，模块会显示兼容性检测结果。
+1.3.3 起实验性适配 Telegram Android（`org.telegram.messenger`），后续规则已兼容官网版包名 `org.telegram.messenger.web` 与 13.5.0（74949），并支持读取分包安装的 DEX 指纹。使用时请确认 LSPosed 的模块作用域中已勾选对应宿主，再强制停止并重新打开应用。首次启动或解析规则更新后，模块会显示兼容性检测结果。
 
 兼容检查可通过下方的 JVM 回归命令运行。
 

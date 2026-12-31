@@ -535,13 +535,14 @@ final class TlMembers {
 
     TlMembers(HostBridge bridge) {
         Class<?> messageClass = bridge.loadClass("org.telegram.tgnet.TLRPC$Message");
-        Class<?> fwdHeaderClass = bridge.loadClass("org.telegram.tgnet.TLRPC$MessageFwdHeader");
 
         messageText = bridge.findField(messageClass, "message");
         fwdFrom = bridge.findField(messageClass, "fwd_from");
         fromId = bridge.findField(messageClass, "from_id");
         peerId = bridge.findField(messageClass, "peer_id");
 
+        Class<?> fwdHeaderClass = fwdFrom != null ? fwdFrom.getType()
+                : bridge.loadClass("org.telegram.tgnet.TLRPC$MessageFwdHeader");
         fwdFromName = bridge.findField(fwdHeaderClass, "from_name");
         fwdFromId = bridge.findField(fwdHeaderClass, "from_id");
     }
@@ -758,24 +759,29 @@ final class HostProfile {
     /** 官网 Nagram。 */
     static final String PACKAGE_NAGRAM = "xyz.nextalone.nagram";
 
+    /** 原版 Telegram（Play 商店）。 */
     static final String PACKAGE_TELEGRAM = "org.telegram.messenger";
+    /** 官网原版 Telegram。 */
+    static final String PACKAGE_TELEGRAM_WEB = "org.telegram.messenger.web";
 
     /** 受支持宿主，顺序即状态页展示顺序。 */
     static final List<String> SUPPORTED_PACKAGES = Collections.unmodifiableList(
-            Arrays.asList(PACKAGE_NAGRAMX, PACKAGE_NAGRAM, PACKAGE_TELEGRAM));
+            Arrays.asList(PACKAGE_NAGRAMX, PACKAGE_NAGRAM, PACKAGE_TELEGRAM, PACKAGE_TELEGRAM_WEB));
 
     static boolean isSupportedPackage(String packageName) {
         return packageName != null && SUPPORTED_PACKAGES.contains(packageName);
     }
 
     static boolean usesDexKit(String packageName) {
-        return PACKAGE_NAGRAM.equals(packageName) || PACKAGE_TELEGRAM.equals(packageName);
+        return PACKAGE_NAGRAM.equals(packageName)
+                || PACKAGE_TELEGRAM.equals(packageName)
+                || PACKAGE_TELEGRAM_WEB.equals(packageName);
     }
 
     static String hostDisplayName(String packageName) {
         if (PACKAGE_NAGRAMX.equals(packageName)) return "NagramX";
         if (PACKAGE_NAGRAM.equals(packageName)) return "Nagram";
-        if (PACKAGE_TELEGRAM.equals(packageName)) return "Telegram";
+        if (PACKAGE_TELEGRAM.equals(packageName) || PACKAGE_TELEGRAM_WEB.equals(packageName)) return "Telegram";
         return packageName != null ? packageName : "unknown";
     }
 
@@ -872,12 +878,14 @@ final class HostProfile {
         this.getPeerName = bridge.findMethod(messagesControllerClass, "getPeerName", 1, m ->
                 m.getParameterTypes()[0] == long.class);
 
+        this.tl = new TlMembers(bridge);
+        Class<?> peerClass = tl.peerId != null ? tl.peerId.getType() : null;
         this.dialogObjectClass = bridge.loadClass("org.telegram.messenger.DialogObject");
         this.getPeerDialogId = bridge.findMethod(dialogObjectClass, "getPeerDialogId", 1, m ->
                 Modifier.isStatic(m.getModifiers()) && m.getReturnType() == long.class
-                        && m.getParameterTypes()[0].getName().endsWith("$Peer"));
-
-        this.tl = new TlMembers(bridge);
+                        && (peerClass != null
+                        ? m.getParameterTypes()[0] == peerClass
+                        : m.getParameterTypes()[0].getName().endsWith("$Peer")));
 
         this.userConfigClass = bridge.loadClass("org.telegram.messenger.UserConfig");
         this.userConfigGetInstance = bridge.findMethod(userConfigClass, "getInstance", 1, m ->
