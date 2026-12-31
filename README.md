@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="module/res/drawable-nodpi/ic_launcher_artwork.png" width="120" alt="Nagram 定时播放图标">
+<img src="https://raw.githubusercontent.com/shitianyaa/NagramXVideoTimerLSP/main/module/res/drawable-nodpi/ic_launcher_artwork.png" width="120" alt="TG后台听视频图标">
 
-# Nagram 定时播放
+# TG后台听视频
 
-**为 Nagram、NagramX 和 Telegram 提供后台听视频与音视频定时关闭。**
+**为 Telegram、Nagram、NagramX 提供后台听视频与音视频定时关闭（Telegram 实验性支持）。**
 
 [![LSPosed](https://img.shields.io/badge/Powered_by-LSPosed-E87DA6?style=flat-square&logo=android&logoColor=white)](#兼容范围)
 [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](#兼容范围)
@@ -21,12 +21,12 @@
 ## 安装
 
 1. 按下方的版本说明选择模块 APK 并安装。[LSPosed 模块下载](https://github.com/Xposed-Modules-Repo/com.shitianyaa.nagramx.videotimer/releases/latest)
-2. 在 LSPosed 中启用「Nagram 定时播放」，勾选正在使用的宿主应用。
+2. 在 LSPosed 中启用「TG后台听视频」，勾选正在使用的宿主应用。
 3. 强制停止宿主应用，再重新打开。
 
 模块通过 LSPosed 管理，播放和定时都在宿主应用内操作。
 
-**1.3.4（10304）** 支持官网分发的 Nagram 和 NagramX，并实验性支持原版 Telegram（Play 与官网包名）。使用 NiagramX 的用户可继续安装 [1.3.1（10301）](https://github.com/Xposed-Modules-Repo/com.shitianyaa.nagramx.videotimer/releases/tag/10301-1.3.1)。
+**1.3.5（10305）** 支持官网分发的 Nagram 和 NagramX，并实验性支持原版 Telegram（Play 与官网包名）。使用 NiagramX 的用户可继续安装 [1.3.1（10301）](https://github.com/Xposed-Modules-Repo/com.shitianyaa.nagramx.videotimer/releases/tag/10301-1.3.1)。
 
 1.3.2 移除了模块热重载入口和配置。更新模块后，请强制停止并重新打开宿主应用。
 
@@ -49,7 +49,7 @@
 
 点右上角的定时按钮，可以选时长，也可以选「当前视频播放结束后」。如果设的是时长，切换视频后会接着倒计时。宿主有内置视频定时时，听视频页会使用宿主的定时功能。
 
-<p align="center"><img src="assets/screenshots/listen-video-timer.png" width="460" alt="听视频页右上角的定时按钮及剩余时间"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/shitianyaa/NagramXVideoTimerLSP/main/assets/screenshots/listen-video-timer.png" width="460" alt="听视频页右上角的定时按钮及剩余时间"></p>
 
 ### 音乐与音频文件
 
@@ -62,8 +62,8 @@
 只想听完这一首时，可以用宿主的「播放一次」，位于播放器左下角的循环／随机播放菜单。
 
 <div align="center">
-<img src="assets/screenshots/audio-timer-menu.png" width="180" alt="音乐播放器右下角更多菜单的第一项为定时关闭">
-<img src="assets/screenshots/audio-timer-panel.png" width="265" alt="音乐定时面板的预设、自定义时长、应用和取消按钮">
+<img src="https://raw.githubusercontent.com/shitianyaa/NagramXVideoTimerLSP/main/assets/screenshots/audio-timer-menu.png" width="180" alt="音乐播放器右下角更多菜单的第一项为定时关闭">
+<img src="https://raw.githubusercontent.com/shitianyaa/NagramXVideoTimerLSP/main/assets/screenshots/audio-timer-panel.png" width="265" alt="音乐定时面板的预设、自定义时长、应用和取消按钮">
 </div>
 
 以上是发布 1.3.1 时记录的 Niagram 13.2.2 真机截图，仅用于说明入口。
@@ -86,9 +86,9 @@
 
 ## 构建与反馈
 
-本地构建建议使用与 CI 一致的 **JDK 21**。Android SDK 默认使用 `platforms;android-37.0` 和 `build-tools;37.0.0`。可用 `JAVA_HOME` 指定 JDK，用 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT` 指定 SDK。[构建版本配置](module.properties)
+本地构建建议使用与 CI 一致的 **JDK 21**。Android SDK 默认使用 `platforms;android-37.0` 和 `build-tools;37.0.0`。可用 `JAVA_HOME` 指定 JDK，用 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT` 指定 SDK。[构建版本配置](https://github.com/shitianyaa/NagramXVideoTimerLSP/blob/main/module.properties)
 
-首次构建会下载并校验 DexKit 依赖。构建脚本直接调用 JDK 和 Android SDK 工具完成编译、16 KB 页对齐与签名校验。[依赖清单](module/deps.manifest) · [构建工具](module/tools/ModuleBuild.java)
+首次构建会下载并校验 DexKit 依赖。构建脚本直接调用 JDK 和 Android SDK 工具完成编译、16 KB 页对齐与签名校验。[依赖清单](https://github.com/shitianyaa/NagramXVideoTimerLSP/blob/main/module/deps.manifest) · [构建工具](https://github.com/shitianyaa/NagramXVideoTimerLSP/blob/main/module/tools/ModuleBuild.java)
 
 ```powershell
 .\build.ps1
@@ -102,10 +102,10 @@ bash build.sh --release
 bash module/test/run_test.sh
 ```
 
-默认构建输出 `build/NagramTimer-v<版本>-debug.apk`，指定 `-Release` 或 `--release` 时输出 `build/NagramTimer-v<版本>-release.apk`。设置 `REQUIRE_RELEASE_SIGNING=true` 可要求 Release 构建使用配置的正式签名。[签名配置示例](keystore.properties.example)
+默认构建输出 `build/NagramTimer-v<版本>-debug.apk`，指定 `-Release` 或 `--release` 时输出 `build/NagramTimer-v<版本>-release.apk`。设置 `REQUIRE_RELEASE_SIGNING=true` 可要求 Release 构建使用配置的正式签名。[签名配置示例](https://github.com/shitianyaa/NagramXVideoTimerLSP/blob/main/keystore.properties.example)
 
-发布标签采用 `versionCode-versionName`，如 `10301-1.3.1`。CI 按标签构建并从更新日志提取对应的版本说明。LSPosed 模块仓库独立更新。
+发布标签采用 `versionCode-versionName`，如 `10305-1.3.5`。推送标签后，CI 会自动构建正式签名包、从更新日志提取版本说明，并使用同份 APK 发布到源码仓，同时在配置 `OFFICIAL_REPO_TOKEN` 后同步 `README.md` 与 Release 到 LSPosed 模块仓库。
 
 在 GitHub Issues 反馈时，请附上宿主版本、构建号、LSPosed 版本和模块日志。
 
-[更新日志](CHANGELOG.md) · [GitHub Issues](https://github.com/shitianyaa/NagramXVideoTimerLSP/issues) · [Apache License 2.0](LICENSE)
+[更新日志](https://github.com/shitianyaa/NagramXVideoTimerLSP/blob/main/CHANGELOG.md) · [GitHub Issues](https://github.com/shitianyaa/NagramXVideoTimerLSP/issues) · [Apache License 2.0](https://github.com/shitianyaa/NagramXVideoTimerLSP/blob/main/LICENSE)

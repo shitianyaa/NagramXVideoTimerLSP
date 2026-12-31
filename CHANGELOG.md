@@ -2,6 +2,17 @@
 
 本项目的版本记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式，并使用[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.3.5] - 2026-12-30
+
+### 更改
+
+- 模块展示名改为「TG后台听视频」，应用简介明确列出 Telegram（实验性支持）、Nagram 与 NagramX，启动检测卡片标题同步更新。
+- 源码仓与 LSPosed 模块仓库共用同一份 `README.md`，并将图片与仓库文件链接改为 `main` 分支绝对 URL。
+
+### 构建与发布
+
+- 工作流补充 Maven 依赖缓存以缓解下载限流，并在标签发布流程中接入官仓 `README.md` 同步、打标及同包 Release 发布（需配置 `OFFICIAL_REPO_TOKEN`）。
+
 ## [1.3.4] - 2026-12-30
 
 ### 兼容
@@ -168,6 +179,7 @@
 - 模块状态页、运行时签名探测、日志和安全停用机制。
 - GitHub Actions 自动构建、检查和标签发布流程。
 
+[1.3.5]: https://github.com/Xposed-Modules-Repo/com.shitianyaa.nagramx.videotimer/releases/tag/10305-1.3.5
 [1.3.4]: https://github.com/Xposed-Modules-Repo/com.shitianyaa.nagramx.videotimer/releases/tag/10304-1.3.4
 [1.3.3]: https://github.com/Xposed-Modules-Repo/com.shitianyaa.nagramx.videotimer/releases/tag/10303-1.3.3
 [1.3.2]: https://github.com/Xposed-Modules-Repo/com.shitianyaa.nagramx.videotimer/releases/tag/10302-1.3.2

@@ -168,8 +168,8 @@ final class StartupNotice {
         TextView label = (TextView) card.getChildAt(0);
         ProgressBar bar = (ProgressBar) card.getChildAt(1);
         label.setText(result == null
-                ? "Nagram 定时播放 · " + STAGES[step] + "  " + (step + 1) + "/" + STAGES.length
-                : "Nagram 定时播放 · 检测完成");
+                ? "TG后台听视频 · " + STAGES[step] + "  " + (step + 1) + "/" + STAGES.length
+                : "TG后台听视频 · 检测完成");
         bar.setProgress(result == null ? step : STAGES.length);
     }
 
