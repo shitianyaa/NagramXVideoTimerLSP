@@ -699,7 +699,12 @@ final class NagramXHooks {
             });
         }
 
-        Method[] skips = new Method[]{host.musicService.onSkipToNext, host.musicService.onSkipToPrevious};
+        Class<?> telegramSessionCb = host.bridge.loadClass("org.telegram.messenger.TelegramMediaSession$SessionCallback");
+        boolean sharedSessionCb = host.musicService.sessionCallbackClass != null
+                && host.musicService.sessionCallbackClass.equals(telegramSessionCb);
+        Method[] skips = sharedSessionCb
+                ? new Method[0]
+                : new Method[]{host.musicService.onSkipToNext, host.musicService.onSkipToPrevious};
         for (Method method : skips) {
             if (method != null) {
                 intercept(method, chain -> {

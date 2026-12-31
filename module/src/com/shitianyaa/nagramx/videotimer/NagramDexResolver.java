@@ -149,10 +149,16 @@ final class NagramDexResolver {
         }
         s.putClass(NagramDexProfile.KEY_IMLOC, s.unique(imlocHits, "ImageLocation"));
 
-        s.putClass(NagramDexProfile.KEY_DLGO, s.findUniqueClass("DialogObject", FindClass.create()
-                .matcher(ClassMatcher.create()
-                        .addMethod(MethodMatcher.create().paramTypes("org.telegram.tgnet.TLRPC$Peer").returnType("long"))
-                        .addMethod(MethodMatcher.create().paramTypes("org.telegram.tgnet.TLRPC$InputPeer").returnType("long")))));
+        String peerType = s.tlFieldType("org.telegram.tgnet.TLRPC$Message", "peer_id", "org.telegram.tgnet.TLRPC$Peer");
+        String inputPeerType = s.tlFieldType("org.telegram.tgnet.TLRPC$TL_messages_sendMessage", "peer", "org.telegram.tgnet.TLRPC$InputPeer");
+        if (peerType != null && inputPeerType != null) {
+            s.putClass(NagramDexProfile.KEY_DLGO, s.findUniqueClass("DialogObject", FindClass.create()
+                    .matcher(ClassMatcher.create()
+                            .addMethod(MethodMatcher.create().paramTypes(peerType).returnType("long"))
+                            .addMethod(MethodMatcher.create().paramTypes(inputPeerType).returnType("long")))));
+        } else {
+            s.logger.log("DexKit 缺少 DialogObject 参数类型：peer=" + peerType + ", inputPeer=" + inputPeerType, null);
+        }
 
         return s.hasClasses(
                 NagramDexProfile.KEY_FL, NagramDexProfile.KEY_MC_CTRL,
@@ -186,12 +192,21 @@ final class NagramDexResolver {
         ClassData mo = s.putClass(NagramDexProfile.KEY_MO, resolveMessageObject(s, mc, pv));
         if (mo == null) return false;
 
-        // R8 可以把委托中的捕获字段合并为 Object，但两个版本都保留了构造签名。
-        s.putClass(NagramDexProfile.KEY_MC_VPD, s.findUniqueClass("MCVideoPlayerDelegate", FindClass.create()
-                .matcher(ClassMatcher.create()
-                        .addInterface(vpd.getName())
-                        .addMethod(MethodMatcher.create().name("<init>")
-                                .paramTypes(mc.getName(), "int", mo.getName(), "int[]", "boolean")))));
+        // R8 可以把委托中的捕获字段合并为 Object，Telegram 13.5.0 还追加了一个可空第 6 参。
+        List<ClassData> mcVpdHits = new ArrayList<>();
+        for (ClassData c : s.dex.findClass(FindClass.create()
+                .matcher(ClassMatcher.create().addInterface(vpd.getName())))) {
+            for (MethodData m : c.getMethods()) {
+                if (!"<init>".equals(m.getName())) continue;
+                List<String> pt = m.getParamTypeNames();
+                if ((pt.size() == 5 || (pt.size() == 6 && s.isAppType(pt.get(5))))
+                        && pt.subList(0, 5).equals(Arrays.asList(mc.getName(), "int", mo.getName(), "int[]", "boolean"))) {
+                    mcVpdHits.add(c);
+                    break;
+                }
+            }
+        }
+        s.putClass(NagramDexProfile.KEY_MC_VPD, s.unique(mcVpdHits, "MCVideoPlayerDelegate"));
 
         List<ClassData> pvVpSubHits = new ArrayList<>();
         for (ClassData c : s.dex.findClass(FindClass.create()
@@ -219,11 +234,29 @@ final class NagramDexResolver {
                         Arrays.asList("TelegramMediaSession", "auto_lastSelectedDialog"), StringMatchType.Equals))));
         ClassData scb = null;
         if (tms != null) {
-            scb = s.putClass(NagramDexProfile.KEY_SCB, s.findUniqueClass("SessionCallback", FindClass.create()
+            List<ClassData> scbHits = s.dex.findClass(FindClass.create()
                     .matcher(ClassMatcher.create()
                             .addFieldForType(tms.getName())
-                            .addEqString("org.telegram.android.musicplayer.shuffle"))));
+                            .addEqString("org.telegram.android.musicplayer.shuffle")));
+            if (scbHits.isEmpty()) {
+                Set<String> seenScb = new HashSet<>();
+                for (MethodData m : tms.getMethods()) {
+                    for (MethodData inv : s.invokedMethods(m)) {
+                        if (!"<init>".equals(inv.getName())) continue;
+                        String owner = inv.getDeclaredClassName();
+                        if (!seenScb.add(owner)) continue;
+                        ClassData cls = s.getClass(owner);
+                        if (cls != null && s.classUsesStrings(cls,
+                                "org.telegram.android.musicplayer.shuffle",
+                                "org.telegram.android.musicplayer.repeat")) {
+                            scbHits.add(cls);
+                        }
+                    }
+                }
+            }
+            scb = s.putClass(NagramDexProfile.KEY_SCB, s.unique(scbHits, "SessionCallback"));
         }
+        ClassData mps = s.getClass(NagramDexProfile.KEY_MPS);
         if (scb != null && scb.getSuperClass() != null) {
             String scbBase = scb.getSuperClass().getName();
             List<ClassData> mscbHits = new ArrayList<>();
@@ -232,13 +265,15 @@ final class NagramDexResolver {
                             .addEqString("org.telegram.android.musicplayer.repeat")))) {
                 if (!c.getName().equals(scb.getName())) mscbHits.add(c);
             }
+            if (mscbHits.isEmpty() && mps != null && s.classConstructs(mps, scb.getName())
+                    && s.classUsesStrings(scb, "org.telegram.android.musicplayer.repeat")) {
+                mscbHits.add(scb);
+            }
             s.putClass(NagramDexProfile.KEY_MSCB, s.unique(mscbHits, "MusicServiceCallback"));
         }
 
         s.putClass(NagramDexProfile.KEY_PMC, s.findUniqueClass("PlatformMediaCallback", FindClass.create()
                 .matcher(ClassMatcher.create().superClass("android.media.session.MediaSession$Callback"))));
-
-        ClassData mps = s.getClass(NagramDexProfile.KEY_MPS);
         if (mps != null) {
             List<ClassData> mscHits = new ArrayList<>();
             Set<String> seen = new HashSet<>();
@@ -764,10 +799,13 @@ final class NagramDexResolver {
                 && m.getParamTypeNames().equals(Arrays.asList("boolean", "int"))), "mcvd.onStateChanged");
         MethodData mcUpdateVideoState = resolveVideoStateUpdate(s, mc, mo, mcvdOnState);
         s.putField("mo.messageOwner", s.unique(s.fields(mo, f -> "org.telegram.tgnet.TLRPC$Message".equals(f.getTypeName())), "mo.messageOwner"));
-        MethodData moDocSt = s.putMethod("mo.getDocumentStatic", s.unique(s.methods(mo, m -> s.isStatic(m)
+        String gameType = s.tlFieldType("org.telegram.tgnet.TLRPC$MessageMedia", "game", "org.telegram.tgnet.TLRPC$TL_game");
+        String fwdHeaderType = s.tlFieldType("org.telegram.tgnet.TLRPC$Message", "fwd_from", "org.telegram.tgnet.TLRPC$MessageFwdHeader");
+        String peerType = s.tlFieldType("org.telegram.tgnet.TLRPC$Message", "peer_id", "org.telegram.tgnet.TLRPC$Peer");
+        MethodData moDocSt = s.putMethod("mo.getDocumentStatic", gameType == null ? null : s.unique(s.methods(mo, m -> s.isStatic(m)
                 && m.getParamTypeNames().equals(Collections.singletonList("org.telegram.tgnet.TLRPC$Message"))
                 && "org.telegram.tgnet.TLRPC$Document".equals(m.getReturnTypeName())
-                && s.readsNamedField(m, "org.telegram.tgnet.TLRPC$TL_game", "document")), "mo.getDocumentStatic"));
+                && s.readsNamedField(m, gameType, "document")), "mo.getDocumentStatic"));
         List<MethodData> documentGetters = s.methods(mo, m -> !s.isStatic(m)
                 && m.getParamCount() == 0 && "org.telegram.tgnet.TLRPC$Document".equals(m.getReturnTypeName())
                 && s.invokesMethod(m, moDocSt));
@@ -777,7 +815,7 @@ final class NagramDexResolver {
         MethodData moVidSt = s.putMethod("mo.isVideoMessageStatic", s.unique(s.methods(mo, m -> s.isStatic(m)
                 && m.getParamTypeNames().equals(Collections.singletonList("org.telegram.tgnet.TLRPC$Message"))
                 && "boolean".equals(m.getReturnTypeName()) && s.invokesMethod(m, moVidDoc)), "mo.isVideoMessageStatic"));
-        s.putMethod("mo.isVideo", s.unique(s.methods(mo, m -> !s.isStatic(m)
+        MethodData moVid = s.putMethod("mo.isVideo", s.unique(s.methods(mo, m -> !s.isStatic(m)
                 && m.getParamCount() == 0 && "boolean".equals(m.getReturnTypeName())
                 && s.invokedMethods(m).size() == 1 && s.invokesMethod(m, moVidSt)), "mo.isVideo"));
         MethodData moMusicDoc = s.unique(s.methods(mo, m -> s.isStatic(m)
@@ -800,10 +838,10 @@ final class NagramDexResolver {
         s.putMethod("mo.getDialogId", s.unique(s.methods(mo, m -> !s.isStatic(m)
                 && m.getParamCount() == 0 && "long".equals(m.getReturnTypeName())
                 && s.invokedMethods(m).size() == 1 && s.invokesMethod(m, moDidSt)), "mo.getDialogId"));
-        s.putMethod("mo.getSenderId", s.unique(s.methods(mo, m -> !s.isStatic(m)
+        s.putMethod("mo.getSenderId", fwdHeaderType == null || peerType == null ? null : s.unique(s.methods(mo, m -> !s.isStatic(m)
                 && m.getParamCount() == 0 && "long".equals(m.getReturnTypeName())
-                && s.readsNamedField(m, "org.telegram.tgnet.TLRPC$MessageFwdHeader", "saved_from_peer")
-                && s.readsNamedField(m, "org.telegram.tgnet.TLRPC$Peer", "user_id")), "mo.getSenderId"));
+                && s.readsNamedField(m, fwdHeaderType, "saved_from_peer")
+                && s.readsNamedField(m, peerType, "user_id")), "mo.getSenderId"));
         s.putMethod("mo.getDuration", s.unique(s.methods(mo, m -> !s.isStatic(m)
                 && m.getParamCount() == 0 && "double".equals(m.getReturnTypeName())
                 && documentGetters.stream().anyMatch(getter -> s.invokesMethod(m, getter))
@@ -862,7 +900,8 @@ final class NagramDexResolver {
         MethodData mcPlay = s.putMethod("mc.playMessage", s.unique(s.methods(mc, m -> !s.isStatic(m)
                 && m.getParamTypeNames().equals(Collections.singletonList(mo.getName()))
                 && "boolean".equals(m.getReturnTypeName())
-                && s.invokesMethod(m, moMusic) && s.invokesMethod(m, moVidSt)), "mc.playMessage"));
+                && s.invokesMethod(m, moMusic)
+                && (s.invokesMethod(m, moVidSt) || s.invokesMethod(m, moVid))), "mc.playMessage"));
         // getDocument and its fast variant can call the same static helper. Prefer
         // the getter used in normal playback; the video callback is only a fallback.
         s.putMethod("mo.getDocument", s.unique(documentGetterCandidates(documentGetters,
@@ -944,9 +983,13 @@ final class NagramDexResolver {
                 }
             }
         }
-        s.putMethod("mc.getProgressMs", s.unique(s.methods(mc, m -> !s.isStatic(m)
+        List<MethodData> progressHits = s.methods(mc, m -> !s.isStatic(m)
                 && m.getParamTypeNames().equals(Collections.singletonList(mo.getName()))
-                && "long".equals(m.getReturnTypeName()) && s.invokesMethod(m, vpPos)), "mc.getProgressMs"));
+                && "long".equals(m.getReturnTypeName()) && s.invokesMethod(m, vpPos));
+        if (progressHits.size() > 1) {
+            progressHits.removeIf(m -> s.invokes(m, System.class.getName(), "nanoTime", "()long"));
+        }
+        s.putMethod("mc.getProgressMs", s.unique(progressHits, "mc.getProgressMs"));
         s.putMethod("mc.isSamePlayingMessage", s.unique(s.methods(mc, m -> !s.isStatic(m)
                 && m.getParamTypeNames().equals(Collections.singletonList(mo.getName()))
                 && "boolean".equals(m.getReturnTypeName())
@@ -1772,9 +1815,10 @@ final class NagramDexResolver {
         MethodData mcClean4 = s.getMethodByKey(mc, "mc.cleanupPlayer4");
 
         // Notification senders are Peer objects. The InputPeer overload has the same return type.
-        s.putMethod("dlgo.getPeerDialogId", s.unique(s.methods(dlgo, m -> s.isStatic(m)
+        String peerType = s.tlFieldType("org.telegram.tgnet.TLRPC$Message", "peer_id", "org.telegram.tgnet.TLRPC$Peer");
+        s.putMethod("dlgo.getPeerDialogId", peerType == null ? null : s.unique(s.methods(dlgo, m -> s.isStatic(m)
                 && "long".equals(m.getReturnTypeName())
-                && m.getParamTypeNames().equals(Collections.singletonList("org.telegram.tgnet.TLRPC$Peer"))),
+                && m.getParamTypeNames().equals(Collections.singletonList(peerType))),
                 "dlgo.getPeerDialogId"));
 
         if (fl != null) {
@@ -1879,9 +1923,10 @@ final class NagramDexResolver {
             s.putMethod("uc.getInstance", s.unique(s.methods(uc, m -> s.isStatic(m)
                     && m.getParamTypeNames().equals(Collections.singletonList("int"))
                     && uc.getName().equals(m.getReturnTypeName())), "uc.getInstance"));
-            s.putMethod("uc.getClientUserId", s.unique(s.methods(uc, m -> !s.isStatic(m)
+            String userType = s.resolveUserType(uc);
+            s.putMethod("uc.getClientUserId", userType == null ? null : s.unique(s.methods(uc, m -> !s.isStatic(m)
                     && m.getParamCount() == 0 && "long".equals(m.getReturnTypeName())
-                    && s.readsNamedField(m, "org.telegram.tgnet.TLRPC$User", "id")), "uc.getClientUserId"));
+                    && s.readsNamedField(m, userType, "id")), "uc.getClientUserId"));
         }
         if (il != null) {
             s.putMethod("il.getStrippedPhotoBitmap", s.unique(s.methods(il, m -> s.isStatic(m)
@@ -1955,15 +2000,12 @@ final class NagramDexResolver {
                     && s.invokesDescriptorOnClass(m, nc.getName(), "(java.lang.Object[],int,boolean)void")), "nc.postNotificationName"));
 
             if (mdc != null) {
-                String pageResponse = "org.telegram.tgnet.TLRPC$messages_Messages";
                 Set<FieldData> pageEvents = new HashSet<>();
                 for (ClassData rCls : s.dex.findClass(FindClass.create()
                         .matcher(ClassMatcher.create().addInterface(Runnable.class.getName()).addFieldForType(mdc.getName())))) {
                     for (MethodData m : rCls.getMethods()) {
                         if (m.getParamCount() == 0 && "void".equals(m.getReturnTypeName())
-                                && s.readsNamedField(m, pageResponse, "users")
-                                && s.readsNamedField(m, pageResponse, "chats")
-                                && s.readsNamedField(m, pageResponse, "count")
+                                && s.readsPageResponse(m)
                                 && s.invokes(m, nc.getName(), null, "(int,java.lang.Object[])void")) {
                             // Earlier media callbacks can read users and chats without posting a page.
                             List<FieldData> events = s.readFieldsOf(m, nc.getName(), "int");
@@ -2414,6 +2456,93 @@ final class NagramDexResolver {
 
         boolean writesField(MethodData m, FieldData f) {
             return f != null && writeFields(m).contains(f);
+        }
+
+        String tlFieldType(String ownerName, String fieldName, String fallback) {
+            ClassData owner = getClass(ownerName);
+            if (owner != null) {
+                for (FieldData f : owner.getFields()) {
+                    if (fieldName.equals(f.getName())) return f.getTypeName();
+                }
+            }
+            return fallback != null && dex.getClassData(fallback) != null ? fallback : null;
+        }
+
+        boolean isTlObjectSubclass(ClassData cls) {
+            ClassData cur = cls;
+            for (int i = 0; i < 6 && cur != null; i++) {
+                ClassData sup = cur.getSuperClass();
+                if (sup == null) return false;
+                if ("org.telegram.tgnet.TLObject".equals(sup.getName())) return true;
+                cur = sup;
+            }
+            return false;
+        }
+
+        boolean hasFieldOnHierarchy(ClassData cls, String name, String type) {
+            ClassData cur = cls;
+            for (int i = 0; i < 6 && cur != null; i++) {
+                for (FieldData f : cur.getFields()) {
+                    if (name.equals(f.getName()) && type.equals(f.getTypeName())) return true;
+                }
+                cur = cur.getSuperClass();
+            }
+            return false;
+        }
+
+        String resolveUserType(ClassData userConfig) {
+            if (userConfig != null) {
+                Set<String> seen = new HashSet<>();
+                List<String> hits = new ArrayList<>();
+                for (FieldData f : userConfig.getFields()) {
+                    String tn = f.getTypeName();
+                    if (!isAppType(tn) || !seen.add(tn)) continue;
+                    ClassData fc = getClass(tn);
+                    if (fc != null && isTlObjectSubclass(fc)
+                            && hasFieldOnHierarchy(fc, "id", "long")
+                            && hasFieldOnHierarchy(fc, "first_name", "java.lang.String")
+                            && hasFieldOnHierarchy(fc, "username", "java.lang.String")) {
+                        hits.add(tn);
+                    }
+                }
+                if (hits.size() == 1) return hits.get(0);
+            }
+            return dex.getClassData("org.telegram.tgnet.TLRPC$User") != null ? "org.telegram.tgnet.TLRPC$User" : null;
+        }
+
+        boolean readsPageResponse(MethodData m) {
+            Set<String> matched = new HashSet<>();
+            for (FieldData f : readFields(m)) {
+                String name = f.getName();
+                if (!"users".equals(name) && !"chats".equals(name) && !"count".equals(name)) continue;
+                ClassData owner = getClass(f.getDeclaredClassName());
+                if (owner != null && isTlObjectSubclass(owner)
+                        && hasFieldOnHierarchy(owner, "users", ArrayList.class.getName())
+                        && hasFieldOnHierarchy(owner, "chats", ArrayList.class.getName())
+                        && hasFieldOnHierarchy(owner, "messages", ArrayList.class.getName())
+                        && hasFieldOnHierarchy(owner, "count", "int")) {
+                    matched.add(name);
+                }
+            }
+            return matched.size() == 3;
+        }
+
+        boolean classUsesStrings(ClassData cls, String... targets) {
+            Set<String> all = new HashSet<>();
+            for (MethodData m : cls.getMethods()) all.addAll(usingStrings(m));
+            for (String target : targets) {
+                if (!all.contains(target)) return false;
+            }
+            return true;
+        }
+
+        boolean classConstructs(ClassData cls, String targetClass) {
+            for (MethodData m : cls.getMethods()) {
+                for (MethodData inv : invokedMethods(m)) {
+                    if ("<init>".equals(inv.getName()) && targetClass.equals(inv.getDeclaredClassName())) return true;
+                }
+            }
+            return false;
         }
 
         boolean readsNamedField(MethodData m, String owner, String name) {
